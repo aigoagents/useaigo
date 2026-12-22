@@ -1,0 +1,180 @@
+import { z } from "zod";
+import { analyze, checkPosition, MIN_CANDLES, round } from "./analysis.ts";
+import { BOOK_STEPS, orderCost } from "./depth.ts";
+import type { Book, Candle, Market, MarketSource } from "./market.ts";
+
+export class RequestError extends Error {
+  status: number;
+  constructor(status: number, message: string) { super(message); this.status = status; }
+}
+
+export interface Product {
+  id: "data" | "analysis" | "tool" | "depth";
+  name: string;
+  path: string;
+  priceUsd: string;
+  description: string;
+  params: Record<string, string>;
+  example: string;
+  tags: string[];
+  /** What the catalog shows agents: a valid request and an example answer. */
+  sample: { input: Record<string, string | number>; output: Record<string, unknown> };
+  query: z.ZodObject;
+  /** Checks the request before any payment, then returns the work to do once paid. */
+  prepare(query: unknown, source: MarketSource): Promise<() => Promise<unknown>>;
+}
+
+function parse<T>(schema: z.ZodType<T>, query: unknown): T {
+  const r = schema.safeParse(query);
+  if (r.success) return r.data;
+  throw new RequestError(400, r.error.issues.map((i) => `${i.path.join(".") || "query"}: ${i.message}`).join("; "));
+}
+
+const Coin = z.string().min(1).max(20).describe("Market name, for example BTC or NVDA. Where crypto and a stock share a name, xyz:STX means the stock");
+
+async function find(source: MarketSource, coin: string): Promise<Market> {
+  // Exact name first: kPEPE and similar names are case-sensitive.
+  const pick = (all: Market[], name: string) => all.find((x) => x.coin === name) ?? all.find((x) => x.coin.toLowerCase() === name.toLowerCase());
+  // A bare name means crypto when both exist: STX is Stacks, xyz:STX is Seagate.
+  const m = (coin.includes(":") ? undefined : pick(await source.crypto(), coin)) ?? pick(await source.stocks(), coin.includes(":") ? coin : `xyz:${coin}`);
+  if (!m) throw new RequestError(404, `No perp market called "${coin}". Free list: /api/board?all=1`);
+  return m;
+}
+
+async function history(source: MarketSource, coin: string) {
+  const candles = await source.candles(coin);
+  if (candles.length < MIN_CANDLES) throw new RequestError(422, `${coin} is too new: not enough price history yet`);
+  return candles;
+}
+
+const DataQuery = z.strictObject({
+  market: z.enum(["crypto", "stocks", "indices", "all"]).default("crypto").describe("Which markets to list"),
+  sort: z.enum(["volume", "openInterest", "funding", "change"]).default("volume").describe("Largest first. Funding and change sort by size, whichever direction"),
+  limit: z.coerce.number().int().min(1).max(100).default(20).describe("How many markets to return"),
+});
+const AnalysisQuery = z.strictObject({ coin: Coin });
+const ToolQuery = z.strictObject({
+  coin: Coin,
+  side: z.enum(["long", "short"]),
+  leverage: z.coerce.number().min(1).max(100).describe("From 1 up to the market's own maximum"),
+  margin: z.coerce.number().positive().max(10_000_000).describe("Collateral in USD"),
+});
+
+const DepthQuery = z.strictObject({
+  coin: Coin,
+  side: z.enum(["buy", "sell"]).describe("buy opens a long or closes a short, sell the other way round"),
+  usd: z.coerce.number().min(10).max(10_000_000).describe("Order value in USD, not the margin"),
+});
+
+const sorters: Record<z.infer<typeof DataQuery>["sort"], (m: Market) => number> = {
+  volume: (m) => m.volume24hUsd,
+  openInterest: (m) => m.openInterestUsd,
+  funding: (m) => Math.abs(m.fundingAnnualPct),
+  change: (m) => Math.abs(m.change24hPct),
+};
+
+/** JSON schema of a query, without the fields that have a default in `required`. */
+export function schemaOf(query: z.ZodObject): Record<string, unknown> {
+  const { $schema: _, ...schema } = z.toJSONSchema(query, { io: "output" });
+  return { ...schema, required: Object.keys(query.shape).filter((k) => !(query.shape[k] as z.ZodType).safeParse(undefined).success) };
+}
+async function listMarkets(source: MarketSource, which: z.infer<typeof DataQuery>["market"]): Promise<Market[]> {
+  if (which === "crypto") return source.crypto();
+  if (which === "all") return (await Promise.all([source.crypto(), source.stocks()])).flat();
+  return (await source.stocks()).filter((m) => m.market === which);
+}
+
+const row = (m: Market) => ({
+  ...m,
+  change24hPct: round(m.change24hPct),
+  fundingHourlyPct: round(m.fundingHourlyPct, 6),
+  fundingAnnualPct: round(m.fundingAnnualPct, 2),
+  openInterestUsd: Math.round(m.openInterestUsd),
+  volume24hUsd: Math.round(m.volume24hUsd),
+});
+// Made-up numbers in the real answer's shape, so the examples can never drift from the code.
+const BTC: Market = { coin: "BTC", market: "crypto", markPrice: 45000, change24hPct: 0.9, fundingHourlyPct: 0.00125, fundingAnnualPct: 10.95, openInterestUsd: 2_100_000_000, volume24hUsd: 2_700_000_000, maxLeverage: 40 };
+const HOURS: Candle[] = Array.from({ length: 200 }, (_, i) => { const close = 45000 + 600 * Math.sin(i / 14); return { time: i, high: close + 90, low: close - 90, close }; });
+const BOOK: Book = { time: Date.UTC(2026, 11, 23, 12), bids: [{ price: 44999, size: 2 }, { price: 44990, size: 9 }], asks: [{ price: 45001, size: 1 }, { price: 45010, size: 9 }] };
+const answer = (p: Pick<Product, "id">, data: object) => ({ product: p.id, asOf: "2026-12-23T12:00:00.000Z", ...data, notice: "Market information only, not financial advice." });
+
+export const products: Product[] = [
+  {
+    id: "data",
+    name: "Market data",
+    path: "/v1/data/markets",
+    priceUsd: "0.005",
+    description: "aigo: price, 24 hour change, funding, open interest, volume and maximum leverage for up to 100 Hyperliquid perp markets in one call. Covers crypto, about 120 stocks and funds such as NVDA and TSLA, and indices such as SP500. Useful for finding crowded or active markets.",
+    tags: ["perps", "hyperliquid", "funding-rate", "stocks", "market-data"],
+    sample: { input: { market: "stocks", sort: "volume", limit: 10 }, output: answer({ id: "data" }, { markets: [row(BTC)] }) },
+    query: DataQuery,
+    params: { market: "crypto, stocks, indices or all (default crypto)",  sort: "volume, openInterest, funding or change (default volume)", limit: "1 to 100 (default 20)" },
+    example: "/v1/data/markets?market=stocks&limit=10",
+    async prepare(query, source) {
+      const q = parse(DataQuery, query);
+      const all = await listMarkets(source, q.market);
+      return async () => ({
+        markets: all.toSorted((a, b) => sorters[q.sort](b) - sorters[q.sort](a)).slice(0, q.limit).map(row),
+      });
+    },
+  },
+  {
+    id: "analysis",
+    name: "Market analysis",
+    path: "/v1/analysis",
+    priceUsd: "0.01",
+    description: "aigo: trend, volatility, typical hourly move and who pays funding for one Hyperliquid perp market, crypto or stock. Worked out with fixed, documented rules on about eight days of hourly candles, so the same data always gives the same answer.",
+    tags: ["perps", "hyperliquid", "technical-analysis", "trend", "volatility"],
+    sample: { input: { coin: "BTC" }, output: answer({ id: "analysis" }, analyze(BTC, HOURS)) },
+    query: AnalysisQuery,
+    params: { coin: "market name, for example BTC or NVDA" },
+    example: "/v1/analysis?coin=BTC",
+    async prepare(query, source) {
+      const m = await find(source, parse(AnalysisQuery, query).coin);
+      const candles = await history(source, m.coin);
+      return async () => analyze(m, candles);
+    },
+  },
+  {
+    id: "tool",
+    name: "Position check",
+    path: "/v1/tools/position-check",
+    priceUsd: "0.002",
+    description: "aigo: estimated liquidation price, its distance in percent and in typical hourly moves, and daily funding cost for a Hyperliquid perp position that is not open yet. Works for crypto and stocks. Useful before opening a leveraged position. Places no trades.",
+    tags: ["perps", "hyperliquid", "liquidation", "risk", "leverage"],
+    sample: { input: { coin: "BTC", side: "long", leverage: 5, margin: 100 }, output: answer({ id: "tool" }, checkPosition(BTC, HOURS, { side: "long", leverage: 5, marginUsd: 100 })) },
+    query: ToolQuery,
+    params: { coin: "market name, for example BTC or NVDA", side: "long or short", leverage: "1 up to the market's maximum", margin: "collateral in USD" },
+    example: "/v1/tools/position-check?coin=BTC&side=long&leverage=5&margin=100",
+    async prepare(query, source) {
+      const q = parse(ToolQuery, query);
+      const m = await find(source, q.coin);
+      if (q.leverage > m.maxLeverage) throw new RequestError(400, `leverage: ${m.coin} allows at most ${m.maxLeverage}x`);
+      const candles = await history(source, m.coin);
+      return async () => checkPosition(m, candles, { side: q.side, leverage: q.leverage, marginUsd: q.margin });
+    },
+  },
+  {
+    id: "depth",
+    name: "Order cost",
+    path: "/v1/tools/order-cost",
+    priceUsd: "0.003",
+    description: "aigo: what a market order of a given size would really cost to fill on one Hyperliquid perp market, worked out from the live order book: average and worst price, spread, and the cost in percent and USD. Works for crypto and stocks. Useful for sizing an order before sending it. Places no trades.",
+    tags: ["perps", "hyperliquid", "order-book", "slippage", "liquidity"],
+    sample: { input: { coin: "BTC", side: "buy", usd: 100_000 }, output: answer({ id: "depth" }, orderCost(BTC, [BOOK], "buy", 100_000)!) },
+    query: DepthQuery,
+    params: { coin: "market name, for example BTC or NVDA", side: "buy or sell", usd: "order value in USD, 10 to 10,000,000" },
+    example: "/v1/tools/order-cost?coin=NVDA&side=buy&usd=25000",
+    async prepare(query, source) {
+      const q = parse(DepthQuery, query);
+      const m = await find(source, q.coin);
+      const books: Book[] = [];
+      for (const digits of BOOK_STEPS) {
+        books.push(await source.book(m.coin, digits));
+        const cost = orderCost(m, books, q.side, q.usd);
+        if (cost) return async () => cost;
+      }
+      throw new RequestError(422, `The visible order book of ${m.coin} is too thin for $${q.usd}. Try a smaller order`);
+    },
+  },
+];

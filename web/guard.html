@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>aigo Guard</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='4' fill='%2312332c'/%3E%3Cg fill='none' stroke='%23f2b91c' stroke-width='3'%3E%3Ccircle cx='10.5' cy='16' r='6'/%3E%3Ccircle cx='21.5' cy='16' r='6'/%3E%3C/g%3E%3C/svg%3E">
+<style nonce="{{nonce}}">
+@font-face{font-family:Newsreader;src:url(/newsreader.woff2) format("woff2");font-weight:200 800;font-display:swap}
+@font-face{font-family:Newsreader;src:url(/newsreader-italic.woff2) format("woff2");font-weight:200 800;font-style:italic;font-display:swap}
+@font-face{font-family:Hanken;src:url(/hanken.woff2) format("woff2");font-weight:100 900;font-display:swap}
+:root{--mist:#e9eee9;--pine:#12332c;--spruce:#0d6955;--moss:#4b635c;--enamel:#f2b91c;--paper:#fbfcfa;--line:#12332c26;--serif:Newsreader,Georgia,serif}
+*{box-sizing:border-box;margin:0}[hidden]{display:none!important}
+html{background:var(--mist);color:var(--pine);font:1rem/1.5 Hanken,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+body{width:min(100% - clamp(1.5rem,6vw,6rem),76rem);margin-inline:auto;padding-bottom:4rem}
+:focus-visible{outline:2px solid var(--spruce);outline-offset:3px}
+h1,h2{font-family:var(--serif);font-weight:300;letter-spacing:-.03em;line-height:1.04;text-wrap:balance}
+h1{font-size:clamp(2.6rem,5.4vw,4.6rem)}h1 em{display:block;color:var(--spruce)}h2{font-size:1.9rem}
+.note{color:var(--moss)}
+.bar{display:flex;flex-wrap:wrap;align-items:center;gap:.8rem 1.6rem;padding:1.3rem 0}
+.brand{font:400 1.75rem/1 var(--serif);letter-spacing:-.03em;display:flex;align-items:center;gap:.6rem}.brand svg{width:2.4rem;fill:none;stroke:var(--pine);stroke-width:4}
+#state{margin-right:auto}
+.btn{font:600 1rem Hanken,sans-serif;color:var(--paper);background:var(--pine);border:1px solid var(--pine);border-radius:4px;padding:.8rem 1.3rem;cursor:pointer}
+.btn:hover{background:var(--spruce)}.btn.line{background:none;color:var(--pine)}.btn.line:hover{background:var(--paper)}.btn:disabled{opacity:.55;cursor:not-allowed}
+#leak:not(:empty){border-left:4px solid var(--enamel);padding:.2rem 0 .2rem 1rem;margin-bottom:1.2rem;max-width:52rem}#ties{margin-top:.9rem}#ties-say:not(:empty){margin-top:.9rem}
+#say:not(:empty){background:var(--enamel);border-radius:4px;padding:.8rem 1.1rem;margin-bottom:1rem;overflow-wrap:anywhere}
+.top{padding:clamp(1.5rem,4vw,3.5rem) 0 2.5rem}.top p{font-size:1.15rem;max-width:36rem;margin-top:1.2rem;color:var(--moss)}
+.cols{display:grid;grid-template-columns:minmax(0,1fr) 23rem;gap:1rem;align-items:start}
+.sheet{background:var(--paper);border-radius:5px;padding:1.4rem}.sheet+.sheet{margin-top:1rem}.sheet h2+*{margin-top:.7rem}
+.ask{border-left:4px solid var(--enamel);background:#fff;border-radius:0 4px 4px 0;padding:1.1rem 1.2rem;margin-top:.9rem}
+.ask h3{font:400 1.5rem/1.15 var(--serif);letter-spacing:-.015em}
+.ask blockquote{margin:.7rem 0;overflow-wrap:anywhere}.ask blockquote b{display:block;font-weight:600;color:var(--moss);font-size:.9rem}
+dl.facts{display:flex;flex-wrap:wrap;gap:.6rem 1.9rem}.ask .facts{margin:.8rem 0 1rem}dt{color:var(--moss);font-size:.9rem}dd{margin:0;font-weight:600;font-variant-numeric:tabular-nums}
+.acts{display:flex;flex-wrap:wrap;gap:.6rem;margin-top:.8rem}
+ul{list-style:none;padding:0}.row{display:flex;flex-wrap:wrap;gap:.3rem 1.2rem;align-items:center;padding:.8rem 0;border-top:1px solid var(--line)}.row>div{flex:1 1 16rem;overflow-wrap:anywhere}.row .btn{padding:.5rem .9rem;font-size:.95rem}
+.bad{color:#8f2d18;font-weight:600}
+form{display:grid;gap:.95rem}label{display:grid;gap:.25rem;font-weight:600;font-size:.95rem}label small{font-weight:400;color:var(--moss);font-size:.9rem}
+input:not([type=checkbox]){font:1rem Hanken,sans-serif;font-variant-numeric:tabular-nums;color:inherit;width:100%;height:2.75rem;padding:0 .8rem;background:#fff;border:1px solid #6d827b;border-radius:4px}
+.agree{grid-template-columns:auto 1fr;gap:.7rem;font-weight:400;align-items:start}.agree input{width:1.15rem;height:1.15rem;margin-top:.2rem;accent-color:var(--spruce)}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:.8rem;align-items:end}
+@media (max-width:56rem){.cols{grid-template-columns:minmax(0,1fr)}.on .rules{order:2}}
+</style>
+</head>
+<body>
+<div class="bar">
+  <span class="brand"><svg viewBox="0 0 38 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><circle cx="28" cy="10" r="7.5"/></svg>aigo Guard</span>
+  <p id="state" role="status">Loading</p>
+  <button class="btn line" id="pause" type="button" hidden>Pause new trades</button>
+  <button class="btn line" id="off" type="button" hidden>Turn off</button>
+</div>
+<div id="say" role="alert"></div>
+<p id="leak" role="status"></p>
+<main>
+  <section class="top" id="intro" hidden>
+    <h1>Your agent asks. <em>Your rules answer.</em></h1>
+    <p>Set what an AI may do with your Hyperliquid account, then turn Guard on. The key it trades with is made on this computer, kept in memory only, and cannot withdraw.</p>
+  </section>
+  <div class="cols" id="cols" hidden>
+    <div id="live">
+      <section class="sheet" id="day-box" hidden><h2>Today</h2><dl class="facts" id="day"></dl></section>
+      <section class="sheet" id="waiting-box" hidden><h2>Waiting for you</h2><div id="waiting"></div></section>
+      <section class="sheet" id="positions-box" hidden><h2>Open positions</h2><ul id="positions"></ul></section>
+      <section class="sheet" id="ties-box" hidden><h2>Before you move money</h2><p class="note">Type the other address to see what a transfer would show. This sends nothing.</p>
+        <form id="ties"><label>Other address<input name="address" autocomplete="off" spellcheck="false" maxlength="42" placeholder="0x" required></label><div><button class="btn line">Check it</button></div></form><p id="ties-say" role="status"></p></section>
+      <section class="sheet"><h2 id="results-title">What happened</h2><ul id="results"></ul></section>
+    </div>
+    <section class="sheet rules"><h2>Your rules</h2>
+      <form id="rules">
+        <label>Markets<input name="markets" autocomplete="off" required><small>Names with commas between them, such as BTC, ETH, NVDA</small></label>
+        <div class="two">
+          <label>Largest position, $<input name="maxPositionUsd" type="number" min="10" max="50" step="any" required></label>
+          <label>All together, $<input name="maxTotalUsd" type="number" min="10" max="100" step="any" required></label>
+          <label>Most loss per trade, $<input name="maxLossPerTradeUsd" type="number" min="0.1" max="25" step="any" required></label>
+          <label>Most loss per day, $<input name="maxLossPerDayUsd" type="number" min="0.1" max="50" step="any" required></label>
+          <label>Highest leverage<input name="maxLeverage" type="number" min="1" max="3" step="1" required></label>
+          <label>Trades per day<input name="maxTradesPerDay" type="number" min="1" max="50" step="1" required></label>
+        </div>
+        <label>Ask me above, $<input name="askAboveUsd" type="number" min="0" max="50" step="any" required><small>At 0 you approve every order. Smaller orders than this go out without asking you.</small></label>
+        <p class="note">Losses count at the stop loss price. A fast market can fill worse, and fees come on top. Days start at 00:00 UTC, and your own trades count too.</p>
+        <label class="agree" id="agree"><input type="checkbox" name="agree"><span>I understand I can lose this money, and trading perps on Hyperliquid is allowed for me where I live.</span></label>
+        <button class="btn" id="go">Connect wallet and turn on</button>
+      </form>
+    </section>
+  </div>
+</main>
+<script nonce="{{nonce}}" type="module">
+const $ = (s) => document.querySelector(s);
+function el(tag, text = "", cls = "") { const e = document.createElement(tag); e.textContent = text; if (cls) e.className = cls; return e; }
+if (location.hash.length > 20) { sessionStorage.setItem("aigo-guard", location.hash.slice(1)); history.replaceState(null, "", "/"); }
+const token = sessionStorage.getItem("aigo-guard");
+const usd = (n) => `${n < 0 ? "\u2212" : ""}$${Math.abs(n).toFixed(2)}`;
+const plain = (n) => n.toLocaleString("en-US", { maximumSignificantDigits: 6 });
+const time = (t) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const name = (coin) => coin.split(":").at(-1);
+const form = $("#rules"), numbers = ["maxPositionUsd", "maxTotalUsd", "maxLossPerTradeUsd", "maxLossPerDayUsd", "maxLeverage", "maxTradesPerDay", "askAboveUsd"];
+let state, busy = false, filled = false, drawn = "";
+
+async function api(path, body) {
+  let res;
+  try { res = await fetch(path, { method: body ? "POST" : "GET", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, ...(body && { body: JSON.stringify(body) }) }); }
+  catch { throw new Error("Guard is not answering. Is its window still open?"); }
+  const data = await res.json();
+  if (!res.ok) throw new Error(res.status === 401 ? "This link is from an earlier run. Open the newest link in the Guard window." : data.error);
+  return data;
+}
+const say = (text = "") => { $("#say").textContent = text; };
+async function act(run) {
+  if (busy) return;
+  busy = true; say(); lock();
+  try { await run(); } catch (e) { say(e?.code === 4001 ? "You turned down the request in your wallet. Nothing changed." : e?.message ?? "That did not work."); }
+  busy = false; drawn = ""; await refresh(true);
+}
+function lock() {
+  for (const b of document.querySelectorAll("button")) b.disabled = busy;
+  if (!busy && !state?.on) $("#go").disabled = !form.agree.checked;
+}
+const button = (text, cls, run, label) => { const b = el("button", text, `btn ${cls}`); b.type = "button"; if (label) b.setAttribute("aria-label", label); b.addEventListener("click", () => act(run)); return b; };
+const fact = (k, v) => { const d = el("div"); d.append(el("dt", k), el("dd", v)); return d; };
+
+function draw() {
+  const s = state;
+  document.body.classList.toggle("on", s.on);
+  $("#cols").hidden = false; $("#intro").hidden = s.on;
+  $("#live").hidden = !s.on && !s.results.length;
+  $("#state").textContent = !s.on ? "Off. No agent can trade." : `${s.paused ? "Paused. No new trades" : "On"} for ${s.owner.slice(0, 6)}…${s.owner.slice(-4)}, until ${new Date(s.validUntil).toLocaleString([], { weekday: "long", hour: "2-digit", minute: "2-digit" })}`;
+  $("#pause").hidden = $("#off").hidden = !s.on; $("#pause").textContent = s.paused ? "Allow new trades" : "Pause new trades";
+  $("#go").textContent = s.on ? "Save rules" : "Connect wallet and turn on"; $("#agree").hidden = s.on;
+  if (!filled) {
+    const r = s.on ? s.rules : s.savedRules;
+    form.markets.value = r.markets.map(name).join(", ");
+    for (const n of numbers) form[n].value = r[n];
+    filled = true;
+  }
+  $("#day-box").hidden = $("#waiting-box").hidden = $("#positions-box").hidden = $("#ties-box").hidden = !s.on;
+  $("#leak").textContent = (s.on && s.warning) || "";
+  if (s.on) {
+    $("#day").replaceChildren(...(s.today ? [fact("Lost so far", `${usd(s.today.lossUsd)} of ${usd(s.rules.maxLossPerDayUsd)}`), fact("Trades", `${s.today.trades} of ${s.rules.maxTradesPerDay}`), fact("Open now", `${usd(s.today.openUsd)} of ${usd(s.rules.maxTotalUsd)}`)] : [el("p", "Hyperliquid did not answer. Guard sends nothing until it can read your account.", "bad")]));
+    $("#waiting").replaceChildren(...(s.waiting.length ? s.waiting.map((p) => {
+      const box = el("article", "", "ask"), quote = el("blockquote"), facts = el("dl", "", "facts"), acts = el("div", "", "acts");
+      quote.append(el("b", "The agent says"), el("span", p.reason));
+      if (p.kind === "open") facts.append(fact("Loses at its stop", usd(p.riskUsd)), fact("Stop loss", plain(p.stop)), ...(p.target ? [fact("Take profit", plain(p.target))] : []), fact("Price when asked", plain(p.mark)), fact("Your margin", usd(p.marginUsd)), ...(p.feeUsd ? [fact("aigo's fee to open", `$${p.feeUsd.toFixed(3)}`)] : []), fact("Liquidation, estimate", p.liquidation === null ? "None" : plain(p.liquidation)));
+      facts.append(fact("Waits until", time(p.expiresAt)));
+      acts.append(button(p.kind === "open" ? "Approve with real money" : "Approve closing", "", () => api("/owner/decide", { id: p.id, yes: true }), `Approve: ${p.what}`), button("Say no", "line", () => api("/owner/decide", { id: p.id, yes: false }), `Say no: ${p.what}`));
+      box.append(el("h3", p.what), quote, facts, el("p", p.why, "note"), acts);
+      return box;
+    }) : [el("p", "Nothing right now. When your agent asks for a trade, it shows up here.", "note")]));
+    $("#positions").replaceChildren(...(s.positions === null ? [el("li", "Could not be read.", "bad")] : s.positions.length ? s.positions.map((p) => {
+      const li = el("li", "", "row"), text = el("div");
+      text.append(el("b", `${name(p.coin)} ${p.side} ${p.leverage}x, ${usd(p.valueUsd)}`), el("p", `${p.openedByAgent ? "Opened by the agent" : "Not opened by the agent in this session"}. In at ${plain(p.entry)}, ${p.profitUsd < 0 ? "down" : "up"} ${usd(Math.abs(p.profitUsd))}.`, "note"), el("p", p.stop ? `Stop loss at ${plain(p.stop)}` : "No stop loss", p.stop ? "note" : "bad"));
+      li.append(text, button("Close", "line", async () => { if (confirm(`Close your whole ${name(p.coin)} position at the market price?`)) await api("/owner/close", { coin: p.coin }); }, `Close ${name(p.coin)}`));
+      return li;
+    }) : [el("li", "None.", "note")]));
+  }
+  $("#results").replaceChildren(...(s.results.length ? s.results.map((r) => {
+    const li = el("li", "", "row"), text = el("div");
+    text.append(el("b", `${r.what}: ${r.state === "check" ? "look at this now" : r.state}`), el("p", r.text, r.state === "check" ? "bad" : "note"));
+    li.append(text, el("span", time(r.at), "note"));
+    return li;
+  }) : [el("li", "No requests yet.", "note")]));
+  lock();
+}
+async function refresh(quiet) {
+  if (busy) return;
+  try {
+    const next = await api("/owner/state");
+    if (busy) return;
+    if (state && state.on !== next.on) filled = false;
+    state = next;
+    const now = JSON.stringify(next);
+    if (now !== drawn) { drawn = now; draw(); } // redrawing would drop keyboard focus
+    document.title = next.on && next.waiting.length ? `(${next.waiting.length}) aigo Guard` : "aigo Guard";
+  } catch (e) { $("#state").textContent = "Not connected"; if (!quiet || !$("#say").textContent) say(e.message); drawn = ""; }
+}
+
+const wallets = new Map();
+addEventListener("eip6963:announceProvider", (e) => wallets.set(e.detail.info.uuid, e.detail));
+dispatchEvent(new Event("eip6963:requestProvider"));
+async function wallet() {
+  const list = [...wallets.values()];
+  if (list.length < 2) { const one = list[0]?.provider ?? window.ethereum; if (!one) throw new Error("No wallet found in this browser. Open the link in the browser that has MetaMask or Rabby."); return one; }
+  return new Promise((done) => {
+    say("Which wallet? ");
+    $("#say").append(...list.map((w) => { const b = el("button", w.info.name, "btn line"); b.type = "button"; b.addEventListener("click", () => { say(); done(w.provider); }); return b; }));
+  });
+}
+const rules = () => ({ markets: form.markets.value.split(",").map((m) => m.trim()).filter(Boolean), ...Object.fromEntries(numbers.map((n) => [n, Number(form[n].value)])) });
+form.addEventListener("submit", (e) => { e.preventDefault(); void act(async () => {
+  if (state.on) { await api("/owner/rules", { rules: rules() }); filled = false; return; }
+  const w = await wallet();
+  const [owner] = await w.request({ method: "eth_requestAccounts" });
+  const chainId = Number(await w.request({ method: "eth_chainId" }));
+  const { typedData } = await api("/owner/start", { owner, chainId, rules: rules() });
+  say("Your wallet is asking. Check that it says Approve Agent and Hyperliquid, then sign.");
+  const signature = await w.request({ method: "eth_signTypedData_v4", params: [owner, JSON.stringify(typedData)] });
+  await api("/owner/signature", { signature });
+  say(); filled = false;
+}); });
+$("#ties").addEventListener("submit", (e) => { e.preventDefault(); $("#ties-say").textContent = ""; void act(async () => {
+  $("#ties-say").textContent = "Reading Hyperliquid";
+  try { $("#ties-say").textContent = (await api("/owner/ties", { address: e.target.address.value.trim() })).text; } catch (err) { $("#ties-say").textContent = ""; throw err; }
+}); });
+form.agree.addEventListener("change", lock);
+$("#pause").addEventListener("click", () => act(() => api("/owner/pause", { paused: !state.paused })));
+$("#off").addEventListener("click", () => act(() => api("/owner/off", {})));
+if (!token) { $("#state").textContent = "Not connected"; say("Open the full link that the Guard window printed. It ends with a long code after #."); }
+else { await refresh(); setInterval(refresh, 2500); }
+</script>
+</body>
+</html>

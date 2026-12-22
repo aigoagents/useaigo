@@ -1,0 +1,96 @@
+# useaigo
+
+Perp market data, trend analysis and position checks for AI agents, covering crypto and stocks on Hyperliquid. You pay per answer in USDC on Base through [x402](https://www.x402.org), a cent or less each. No account and no API key.
+
+This one package holds an SDK, an MCP server, a skill for Claude and a command line tool. It needs Node 24 or newer. Full documentation: [useaigo.com/docs](https://useaigo.com/docs)
+
+**Answers cost real money.** Use a separate wallet with only a dollar or two in it.
+
+## Make a wallet
+
+```sh
+npx useaigo prices   # free, needs no wallet
+npx useaigo wallet   # makes a wallet and prints its address
+```
+
+Send a little USDC on Base to that address. It needs no ETH. The key is stored unencrypted in the `.aigo` folder in your home folder, and that is the only copy.
+
+## MCP server, for Claude and other AI apps
+
+Claude Code:
+
+```sh
+claude mcp add aigo -- npx -y useaigo mcp
+```
+
+On Windows:
+
+```sh
+claude mcp add aigo -- cmd /c npx -y useaigo mcp
+```
+
+Claude Desktop and most other apps:
+
+```json
+{
+  "mcpServers": {
+    "aigo": { "command": "npx", "args": ["-y", "useaigo", "mcp"] }
+  }
+}
+```
+
+## Skill
+
+```sh
+npx useaigo skill
+```
+
+This saves a short guide in `~/.claude/skills/aigo`, so Claude knows when to use aigo, how to save money and what it must not touch. Use `--to` for another skills folder. It does not replace a file that differs unless you add `--force`.
+
+## SDK
+
+```sh
+npm install useaigo
+```
+
+```js
+import { createAigo } from "useaigo";
+
+const aigo = createAigo({ maxUsdPerDay: "0.10" });
+
+const btc = await aigo.analysis({ coin: "BTC" });
+console.log(btc.trend, btc.fundingPaidBy, btc.paid.transaction);
+
+const check = await aigo.positionCheck({ coin: "NVDA", side: "long", leverage: 3, margin: 50 });
+console.log(check.liquidationPrice);
+```
+
+| Call | Price |
+|---|---|
+| `names()` | free |
+| `marketData({ market, sort, limit })` | $0.005 |
+| `analysis({ coin })` | $0.01 |
+| `positionCheck({ coin, side, leverage, margin })` | $0.002 |
+| `orderCost({ coin, side, usd })` | $0.003 |
+| `spentToday()` | free |
+
+Every paid answer has `paid.transaction` and `paid.receipt`, a receipt signed by aigo. Receipts are also saved in `receipts.jsonl` in the `.aigo` folder. Check them at [useaigo.com/proof](https://useaigo.com/proof).
+
+It uses the wallet from `npx useaigo wallet`, or `BUYER_PRIVATE_KEY`, or the `privateKey` option. Run it on a server or your own computer, never in a web page. Calls throw an `Error` when a payment is refused or a request is wrong. A wrong request costs nothing.
+
+## Limits
+
+These are checked in code before anything is signed. The receiver's address is fixed in the package.
+
+| Environment variable | What it does | Default |
+|---|---|---|
+| `MAX_USD_PER_CALL` | Most it pays for one answer | 0.02 |
+| `MAX_USD_PER_DAY` | Most it pays in one UTC day | 0.25 |
+| `AGENT_STOP` | Set to 1 to refuse every payment | 0 |
+| `AIGO_HOME` | Folder for the wallet and the spending record | `~/.aigo` |
+
+## aigo Guard
+
+`npx useaigo guard` lets an AI ask for trades on your own Hyperliquid account while your rules decide. It trades real money, is new, has had no outside audit and is open to invited wallets only. Read [useaigo.com/docs#guard](https://useaigo.com/docs#guard) first.
+
+Market information only, not financial advice. Not affiliated with Hyperliquid, Coinbase or Anthropic.

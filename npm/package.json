@@ -1,0 +1,61 @@
+{
+  "name": "useaigo",
+  "version": "0.2.0",
+  "description": "Perp market data, analysis and position checks for AI agents, crypto and stocks. SDK, MCP server and Claude skill. Pay per answer in USDC on Base with x402.",
+  "keywords": [
+    "aigo",
+    "mcp",
+    "mcp-server",
+    "x402",
+    "ai-agents",
+    "claude",
+    "skill",
+    "sdk",
+    "perps",
+    "hyperliquid",
+    "base",
+    "usdc",
+    "market-data",
+    "funding-rate"
+  ],
+  "homepage": "https://useaigo.com",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/aigoagents/useaigo.git"
+  },
+  "bugs": "https://github.com/aigoagents/useaigo/issues",
+  "license": "MIT",
+  "author": "0xzea20",
+  "mcpName": "io.github.0xzea20/aigo",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "useaigo": "dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "skill",
+    "FONT-LICENSES.txt"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "@nktkas/hyperliquid": "0.33.3",
+    "@x402/evm": "2.35.0",
+    "@x402/fetch": "2.35.0",
+    "viem": "2.58.15",
+    "zod": "4.6.7"
+  }
+}

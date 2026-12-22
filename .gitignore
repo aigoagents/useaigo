@@ -1,0 +1,8 @@
+node_modules/
+npm/dist/
+npm/skill/
+npm/FONT-LICENSES.txt
+.env
+.env.*
+*.log
+*.tgz
