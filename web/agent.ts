@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { createBuyer } from "../src/buyer.ts";
 import { sentUsdc } from "../src/funding.ts";
 import { tour, TOUR_OPTIONS } from "../src/tour.ts";
 import { HttpTransport } from "@nktkas/hyperliquid";
@@ -16,7 +17,7 @@ import skillText from "./SKILL.md";
 import { CAREFUL, Rules } from "./guard-rules.ts";
 import { guardServer, newToken } from "./guard-server.ts";
 import { Guard } from "./guard.ts";
-import { chain, home, limits, readKey, run, site, walletFile } from "./home.ts";
+import { chain, home, limits, readKey, run, seal, site, walletFile } from "./home.ts";
 import { serveMcp } from "./mcp.ts";
 import { Recorder, verifyRecord } from "./record.ts";
 
@@ -27,6 +28,7 @@ Pays in ${chain.currency} on ${chain.name}${chain.live ? ". This is real money" 
   ${run} wallet     make a wallet for this agent, or show its address
   ${run} run        pick a market, buy the answers, print a report
   ${run} run --coin ETH --side long --leverage 5 --margin 100
+  ${run} tickets    buy 20 private tickets for $0.02. aigo cannot tell which wallet bought them
   ${run} mcp        for AI apps: lets Claude and others buy through this agent
   ${run} skill      save a guide to aigo in Claude's skills folder
 
@@ -134,9 +136,16 @@ try {
   else if (command === "run") {
     const key = readKey();
     if (!key) throw new Error(`No wallet yet. Run: ${run} wallet`);
-    process.exitCode = await tour(site, key, limits(), values);
+    process.exitCode = await tour(site, key, limits(), values, console.log, seal);
+  } else if (command === "tickets") {
+    const key = readKey();
+    if (!key) throw new Error(`No wallet yet. Run: ${run} wallet`);
+    const { bought, left, transaction } = await createBuyer(site, key, limits(), console.log, seal).buyTickets();
+    console.log(`${bought} tickets bought, ${left} on this computer. The next answers use them up, a tenth of a cent each.`);
+    if (transaction) console.log(`  ${chain.explorer}/tx/${transaction}`);
+    console.log("Wait a while before using them. Tickets spent right after they were bought are easier to guess.");
   } else if (command === "mcp") {
-    await serveMcp(site, readKey, limits(), doorFile, run);
+    await serveMcp(site, readKey, limits(), doorFile, run, seal);
   } else if (command === "guard") {
     await guard();
   } else if (command === "skill") {

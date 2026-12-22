@@ -13,7 +13,8 @@ Answers cost real money, a cent or less each, paid from a small wallet on the us
 | One market: trend, volatility, who pays funding | `aigo_market_analysis` | $0.01 |
 | A planned position: liquidation price, daily funding | `aigo_position_check` | $0.002 |
 | A planned order: what it really costs to fill, from the order book | `aigo_order_cost` | $0.003 |
-| Wallet address, spent today, limits | `aigo_budget` | free |
+| 20 private tickets that pay for later answers | `aigo_buy_tickets` | $0.02 |
+| Wallet address, tickets left, spent today, limits | `aigo_budget` | free |
 
 ## If the tools are missing
 
@@ -32,6 +33,10 @@ Without MCP, `npx useaigo prices` shows the prices for free, and `npx useaigo ru
 - A plain name means crypto when both exist: `STX` is Stacks, `xyz:STX` is Seagate stock.
 - Quote the numbers as given, with their time. They are estimates and information, not advice. Do not tell the user to buy or sell.
 - A mistake in the request, such as an unknown market, costs nothing. Fix it and ask again.
+
+## Privacy
+
+Questions are sealed before they leave the computer. Tickets go further: aigo cannot tell which wallet bought them. Offer `aigo_buy_tickets` when the user cares about that, and let some time pass before spending them. Do not call it anonymous: it hides the user among other ticket buyers, and network addresses still show.
 
 ## Money rules
 

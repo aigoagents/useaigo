@@ -36,6 +36,8 @@ On Windows, write `cmd /c npx` in place of `npx`. For other apps, the SDK and al
 |---|---|
 | What can it spend, and who can it pay? | `src/budget.ts`, `src/buyer.ts`, `scripts/build-npm.ts` |
 | Where is the wallet's key? | `web/home.ts`, `web/agent.ts` |
+| How are questions sealed and answers signed? | `src/seal.ts` |
+| How do private tickets work? | `src/tickets.ts`, `src/purse.ts` |
 | Which tools does an AI get? | `web/mcp.ts` |
 | Who decides about a trade in Guard? | `web/guard-rules.ts`, `web/guard.ts` |
 | How are orders sent to Hyperliquid? | `web/orders.ts`, `web/desk.ts` |
@@ -57,6 +59,7 @@ npm run build   # builds the npm package into npm/
 
 - aigo Guard trades real money, is new, has had no outside audit and is open to invited wallets only. No real order has gone through it yet.
 - The wallet file in `~/.aigo` is not encrypted. Keep only small amounts in it, and never post it, or its key, in an issue.
+- The post-quantum code comes from [noble](https://github.com/paulmillr/noble-post-quantum), which has had no outside audit yet. Neither has our use of it.
 - Market information only, not financial advice. Not affiliated with Hyperliquid, Coinbase or Anthropic.
 
 MIT license

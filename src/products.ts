@@ -178,3 +178,6 @@ export const products: Product[] = [
     },
   },
 ];
+
+/** The same answer for a sealed question. The address names the product and nothing else. */
+export const sealedPath = (p: Pick<Product, "id">) => `/v1/sealed/${p.id}`;

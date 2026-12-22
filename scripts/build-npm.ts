@@ -8,9 +8,9 @@ const root = path.join(import.meta.dirname, "..");
 process.chdir(root);
 const read = (file: string) => JSON.parse(readFileSync(file, "utf8"));
 
-// The receiver is public and fixed here on purpose: changing who gets paid takes a new release.
-const AIGO = { site: "https://useaigo.com", chain: "base", payTo: "0xfaBcD149A7CC41c2783587dF1bf57a6E914d360D", run: "npx useaigo" };
-const used = ["@modelcontextprotocol/sdk", "@nktkas/hyperliquid", "@x402/evm", "@x402/fetch", "viem", "zod"];
+// The receiver and the fingerprint of the server's signing key are public and fixed here on purpose: changing either takes a new release.
+const AIGO = { site: "https://useaigo.com", chain: "base", payTo: "0xfaBcD149A7CC41c2783587dF1bf57a6E914d360D", identity: "93e549a7411e8517e284a2a375f3c83c6a3643ff7d8a1849cd88736cb41149bf", run: "npx useaigo" };
+const used = ["@modelcontextprotocol/sdk", "@nktkas/hyperliquid", "@noble/curves", "@noble/post-quantum", "@x402/evm", "@x402/fetch", "viem", "zod"];
 
 rmSync("npm/dist", { recursive: true, force: true });
 rmSync("npm/skill", { recursive: true, force: true });

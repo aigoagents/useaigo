@@ -1,6 +1,6 @@
 import { spentToday, unitsToUsd } from "../src/budget.ts";
-import { createBuyer } from "../src/buyer.ts";
-import { limits as readLimits, readKey, run, site } from "./home.ts";
+import { createBuyer, purseOf } from "../src/buyer.ts";
+import { limits as readLimits, readKey, run, seal, site } from "./home.ts";
 
 export type MarketGroup = "crypto" | "stocks" | "indices";
 export interface Market {
@@ -72,7 +72,7 @@ export interface Receipt {
   signature: string;
 }
 /** An answer, when it was made, and what it cost. */
-export type Paid<T> = T & { product: string; asOf: string; notice: string; paid: { transaction: string | undefined; receipt: Receipt | undefined } };
+export type Paid<T> = T & { product: string; asOf: string; notice: string; paid: { transaction: string | undefined; receipt: Receipt | undefined; /** Set when tickets paid instead of the wallet. */ tickets?: number } };
 
 export interface AigoOptions {
   /** Key of a small wallet that holds USDC on Base. Left out: BUYER_PRIVATE_KEY, then the wallet made by `npx useaigo wallet`. */
@@ -81,6 +81,8 @@ export interface AigoOptions {
   maxUsdPerCall?: string;
   /** Most to pay in one UTC day, in USD. Default "0.25". Every program on this computer that uses aigo counts toward the same day. */
   maxUsdPerDay?: string;
+  /** Pay with tickets or not at all, so the wallet never shows. Default false: when tickets run out, the wallet pays. */
+  ticketsOnly?: boolean;
 }
 export interface Aigo {
   /** Free. Every market name aigo knows. Stocks include funds and indices. */
@@ -93,6 +95,10 @@ export interface Aigo {
   positionCheck(query: { coin: string; side: "long" | "short"; leverage: number; margin: number }): Promise<Paid<PositionCheck>>;
   /** $0.003. What a market order of this size would cost to fill right now. */
   orderCost(query: { coin: string; side: "buy" | "sell"; usd: number }): Promise<Paid<OrderCost>>;
+  /** $0.02 for 20 tickets. Later answers use them up, $0.001 each, and aigo cannot tell which wallet bought them. */
+  buyTickets(): Promise<{ bought: number; left: number; transaction: string | undefined }>;
+  /** Free. Tickets on this computer that are not used yet. */
+  ticketsLeft(): number;
   /** Free. What this computer has booked for aigo today, such as "$0.017". */
   spentToday(): string;
 }
@@ -100,12 +106,15 @@ export interface Aigo {
 /** Buys perp market answers from useaigo.com with x402. Pays real USDC on Base, only to aigo and only inside the limits. */
 export function createAigo(options: AigoOptions = {}): Aigo {
   const limits = readLimits(options);
-  const buy = async (path: string, query: object = {}): Promise<any> => {
+  const buyer = (needsWallet: boolean) => {
     const key = readKey(options.privateKey);
-    if (!key) throw new Error(`No wallet yet. Make one with: ${run} wallet`);
+    if (!key && needsWallet) throw new Error(`No wallet yet. Make one with: ${run} wallet`);
+    return createBuyer(site, key, limits, () => {}, { ...seal, ticketsOnly: options.ticketsOnly ?? seal.ticketsOnly });
+  };
+  const buy = async (path: string, query: object = {}): Promise<any> => {
     const search = new URLSearchParams(Object.entries(query).filter(([, v]) => v !== undefined).map(([k, v]) => [k, String(v)]));
-    const { data, transaction, receipt } = await createBuyer(site, key, limits)(`${path}?${search}`);
-    return { ...data, paid: { transaction, receipt } };
+    const { data, transaction, receipt, tickets } = await buyer(!purseOf(limits).left())(`${path}?${search}`);
+    return { ...data, paid: { transaction, receipt, ...(tickets && { tickets }) } };
   };
   return {
     async names() {
@@ -118,6 +127,8 @@ export function createAigo(options: AigoOptions = {}): Aigo {
     analysis: (query) => buy("/v1/analysis", query),
     positionCheck: (query) => buy("/v1/tools/position-check", query),
     orderCost: (query) => buy("/v1/tools/order-cost", query),
+    buyTickets: () => buyer(true).buyTickets(),
+    ticketsLeft: () => purseOf(limits).left(),
     spentToday: () => unitsToUsd(spentToday(limits.ledgerFile)),
   };
 }

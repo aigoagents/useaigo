@@ -1,5 +1,5 @@
 import { spentToday, unitsToUsd, type Limits } from "./budget.ts";
-import { createBuyer } from "./buyer.ts";
+import { createBuyer, type BuyerOptions } from "./buyer.ts";
 
 export const TOUR_OPTIONS = {
   coin: { type: "string" },
@@ -10,8 +10,8 @@ export const TOUR_OPTIONS = {
 export interface TourChoices { coin?: string | undefined; side?: string | undefined; leverage: string; margin: string }
 
 /** Buys what is needed to judge one market and prints a short report. Returns the exit code. */
-export async function tour(baseUrl: string, key: `0x${string}`, limits: Limits, choices: TourChoices, say: (line: string) => void = console.log): Promise<number> {
-  const buy = createBuyer(baseUrl, key, limits, say);
+export async function tour(baseUrl: string, key: `0x${string}`, limits: Limits, choices: TourChoices, say: (line: string) => void = console.log, seal: BuyerOptions = {}): Promise<number> {
+  const buy = createBuyer(baseUrl, key, limits, say, seal);
   const receipt = (tx?: string) => { if (tx) say(`  ${limits.chain.explorer}/tx/${tx}`); };
   try {
     let coin = choices.coin;

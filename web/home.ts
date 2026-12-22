@@ -6,7 +6,7 @@ import { usdToUnits, type Limits } from "../src/budget.ts";
 import { chooseChain } from "../src/network.ts";
 
 /** Set when the file is built or downloaded: the site, its chain, the only address that may be paid, and how the owner starts the program. */
-declare const AIGO: { site: string; chain: string; payTo: string; run?: string };
+declare const AIGO: { site: string; chain: string; payTo: string; run?: string; identity?: string };
 
 const env = process.env;
 export const run = AIGO.run ?? "node aigo-agent.mjs";
@@ -27,6 +27,9 @@ export function readKey(given?: string): `0x${string}` | undefined {
   if (!/^0x[0-9a-fA-F]{64}$/.test(key ?? "")) throw new Error("The wallet key has the wrong shape");
   return key as `0x${string}`;
 }
+
+/** aigo's fingerprint is fixed when the file is built or downloaded, like the receiver. */
+export const seal = { identity: AIGO.identity, ticketsOnly: !["", "0"].includes(env.AIGO_TICKETS_ONLY?.trim() ?? "") };
 
 export const limits = (own: { maxUsdPerCall?: string | undefined; maxUsdPerDay?: string | undefined } = {}): Limits => ({
   chain,

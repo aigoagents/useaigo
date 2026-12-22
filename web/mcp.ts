@@ -3,7 +3,8 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { privateKeyToAccount } from "viem/accounts";
 import { spentToday, unitsToUsd, type Limits } from "../src/budget.ts";
-import { createBuyer } from "../src/buyer.ts";
+import { createBuyer, purseOf, type BuyerOptions } from "../src/buyer.ts";
+import { PACK } from "../src/tickets.ts";
 import { products } from "../src/products.ts";
 import { Proposal } from "./guard-rules.ts";
 import { readFileSync } from "node:fs";
@@ -11,29 +12,41 @@ import { readFileSync } from "node:fs";
 const TOOLS = { data: "aigo_market_data", analysis: "aigo_market_analysis", tool: "aigo_position_check", depth: "aigo_order_cost" } as const;
 
 /** Lets an AI app such as Claude buy from aigo. Speaks MCP on stdin and stdout, so nothing else may print to stdout. */
-export async function serveMcp(site: string, readKey: () => `0x${string}` | undefined, limits: Limits, doorFile: string, run: string) {
+export async function serveMcp(site: string, readKey: () => `0x${string}` | undefined, limits: Limits, doorFile: string, run: string, seal: BuyerOptions = {}) {
   const server = new McpServer({ name: "aigo", version: "0.2.0" });
   const text = (value: unknown) => ({ content: [{ type: "text" as const, text: typeof value === "string" ? value : JSON.stringify(value) }] });
 
   for (const p of products) {
     server.registerTool(TOOLS[p.id], {
       title: p.name,
-      description: `${p.description} Costs $${p.priceUsd} in ${limits.chain.currency} per call, paid from this agent's own wallet.`,
+      description: `${p.description} Costs $${p.priceUsd} in ${limits.chain.currency} per call, paid from this agent's own wallet, or with tickets if it has enough.`,
       inputSchema: p.query,
       // It spends money, so apps should not treat it as a harmless read.
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     }, async (args: Record<string, unknown>) => {
       try {
         const key = readKey();
-        if (!key) throw new Error(`No wallet yet. The owner makes one with: ${run} wallet`);
+        if (!key && !purseOf(limits).left()) throw new Error(`No wallet yet. The owner makes one with: ${run} wallet`);
         const query = new URLSearchParams(Object.entries(args).map(([k, v]) => [k, String(v)]));
-        const { data, transaction } = await createBuyer(site, key, limits, console.error)(`${p.path}?${query}`);
-        return text({ ...data, paid: { usd: p.priceUsd, transaction } });
+        const { data, transaction, tickets } = await createBuyer(site, key, limits, console.error, seal)(`${p.path}?${query}`);
+        return text({ ...data, paid: tickets ? { tickets } : { usd: p.priceUsd, transaction } });
       } catch (e) {
         return { ...text(e instanceof Error ? e.message : String(e)), isError: true };
       }
     });
   }
+
+  if (seal.identity) server.registerTool("aigo_buy_tickets", {
+    title: "Buy private tickets",
+    description: `Buys ${PACK.count} tickets for $${PACK.priceUsd} in ${limits.chain.currency} from this agent's own wallet. Later answers are paid with them, $${PACK.worthUsd} each, and aigo cannot tell which wallet bought them. Buy only when the user wants private payments.`,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  }, async () => {
+    try {
+      const key = readKey();
+      if (!key) throw new Error(`No wallet yet. The owner makes one with: ${run} wallet`);
+      return text(await createBuyer(site, key, limits, console.error, seal).buyTickets());
+    } catch (e) { return { ...text(e instanceof Error ? e.message : String(e)), isError: true }; }
+  });
 
   server.registerTool("aigo_budget", {
     title: "Wallet and spending",
@@ -48,6 +61,7 @@ export async function serveMcp(site: string, readKey: () => `0x${string}` | unde
       maxPerDay: unitsToUsd(limits.maxPerDay),
       maxPerCall: unitsToUsd(limits.maxPerCall),
       stopped: limits.stopped,
+      ...(seal.identity && { ticketsLeft: purseOf(limits).left(), questionsSealed: true }),
     });
   });
 

@@ -72,11 +72,23 @@ console.log(check.liquidationPrice);
 | `analysis({ coin })` | $0.01 |
 | `positionCheck({ coin, side, leverage, margin })` | $0.002 |
 | `orderCost({ coin, side, usd })` | $0.003 |
+| `buyTickets()` | $0.02 for 20 |
+| `ticketsLeft()` | free |
 | `spentToday()` | free |
 
 Every paid answer has `paid.transaction` and `paid.receipt`, a receipt signed by aigo. Receipts are also saved in `receipts.jsonl` in the `.aigo` folder. Check them at [useaigo.com/proof](https://useaigo.com/proof).
 
 It uses the wallet from `npx useaigo wallet`, or `BUYER_PRIVATE_KEY`, or the `privateKey` option. Run it on a server or your own computer, never in a web page. Calls throw an `Error` when a payment is refused or a request is wrong. A wrong request costs nothing.
+
+## Sealed questions and private tickets
+
+Every question is closed on your computer with post-quantum encryption (X-Wing: ML-KEM-768 with X25519). Coinbase, which handles the payment, sees which product was bought and not what was asked. Every answer is signed with ML-DSA-65 and checked before you get it.
+
+```sh
+npx useaigo tickets   # 20 tickets for $0.02
+```
+
+Tickets pay for later answers without a wallet, and aigo cannot tell which wallet bought them. They hide you among other buyers, not from everyone: wait between buying and using, and remember that network addresses still show. The post-quantum library has had no outside audit yet. See [useaigo.com/sealed](https://useaigo.com/sealed).
 
 ## Limits
 
@@ -87,6 +99,7 @@ These are checked in code before anything is signed. The receiver's address is f
 | `MAX_USD_PER_CALL` | Most it pays for one answer | 0.02 |
 | `MAX_USD_PER_DAY` | Most it pays in one UTC day | 0.25 |
 | `AGENT_STOP` | Set to 1 to refuse every payment | 0 |
+| `AIGO_TICKETS_ONLY` | Set to 1 to pay with tickets or not at all | 0 |
 | `AIGO_HOME` | Folder for the wallet and the spending record | `~/.aigo` |
 
 ## aigo Guard
