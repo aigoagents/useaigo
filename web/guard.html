@@ -196,7 +196,7 @@ form.addEventListener("submit", (e) => { e.preventDefault(); void act(async () =
   say(); filled = false;
 }); });
 $("#ties").addEventListener("submit", (e) => { e.preventDefault(); $("#ties-say").textContent = ""; void act(async () => {
-  $("#ties-say").textContent = "Reading Hyperliquid";
+  $("#ties-say").textContent = "Reading Hyperliquid and Base. This takes up to half a minute";
   try { $("#ties-say").textContent = (await api("/owner/ties", { address: e.target.address.value.trim() })).text; } catch (err) { $("#ties-say").textContent = ""; throw err; }
 }); });
 form.agree.addEventListener("change", lock);

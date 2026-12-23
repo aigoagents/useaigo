@@ -10,6 +10,7 @@ import { createBuyer, purseOf } from "../src/buyer.ts";
 import { unitsToUsd } from "../src/budget.ts";
 import { asText, buyFrom, offerOf, purchasesFile, shopsOf, shopUrl, store, type Order } from "../src/shops.ts";
 import { sentUsdc } from "../src/funding.ts";
+import { compareOnBase, Origins } from "../src/origin.ts";
 import { tour, TOUR_OPTIONS } from "../src/tour.ts";
 import { HttpTransport } from "@nktkas/hyperliquid";
 import hanken from "@fontsource-variable/hanken-grotesk/files/hanken-grotesk-latin-wght-normal.woff2";
@@ -75,11 +76,15 @@ async function guard() {
       if (!res.ok) throw new Error("aigo could not check this wallet. Try again in a moment.");
       return (await res.json() as { invited: boolean }).invited;
     },
+    base: (owner, other) => compareOnBase({ chain, hops: 2 }, owner, other),
     leak: async (owner) => {
       const key = readKey(), payer = key && privateKeyToAccount(key).address;
       if (!payer) return undefined;
       const cost = "Anyone can tie the answers your agent buys to the trades this account makes. A payment wallet filled from somewhere else would keep them apart.";
       if (payer.toLowerCase() === owner.toLowerCase()) return `Your agent pays for answers from this same account. ${cost}`;
+      const first = await new Origins({ chain, days: 1 }).read(payer).then((o) => o.steps.findIndex((s) => s.from === owner.toLowerCase()), () => -1);
+      if (first === 0) return `Your agent's payment wallet was first filled from this account, as far as Base still shows. ${cost}`;
+      if (first > 0) return `The money in your agent's payment wallet can be followed back to this account. ${cost}`;
       return await sentUsdc(chain, owner, payer) ? `This account sent USDC to your agent's payment wallet on ${chain.name}. ${cost}` : undefined;
     },
   });

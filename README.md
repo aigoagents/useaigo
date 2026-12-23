@@ -77,7 +77,7 @@ You can see what each side learns at [useaigo.com/sealed](https://useaigo.com/se
 | How is Guard's record signed, with both signatures? | `web/record.ts`, `web/record-check.ts` |
 | How are the record and receipts checked? | `web/record-check.ts`, `web/receipt-check.ts` |
 | How is a seller checked? | `src/seller.ts` |
-| How does Guard see that two accounts are tied? | `web/footprint.ts`, `src/funding.ts` |
+| How does Guard see that two accounts are tied? | `web/footprint.ts` for Hyperliquid, `src/origin.ts` and `src/funding.ts` for Base |
 
 ## Build and test
 

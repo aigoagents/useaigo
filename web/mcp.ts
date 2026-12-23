@@ -14,7 +14,7 @@ const TOOLS = { data: "aigo_market_data", analysis: "aigo_market_analysis", tool
 
 /** Lets an AI app such as Claude buy from aigo. Speaks MCP on stdin and stdout, so nothing else may print to stdout. */
 export async function serveMcp(site: string, readKey: () => `0x${string}` | undefined, limits: Limits, doorFile: string, run: string, seal: BuyerOptions = {}) {
-  const server = new McpServer({ name: "aigo", version: "0.6.0" });
+  const server = new McpServer({ name: "aigo", version: "0.7.0" });
   const text = (value: unknown) => ({ content: [{ type: "text" as const, text: typeof value === "string" ? value : JSON.stringify(value) }] });
 
   for (const p of products) {
@@ -138,7 +138,7 @@ export async function serveMcp(site: string, readKey: () => `0x${string}` | unde
 
   server.registerTool("aigo_guard_tie_check", {
     title: "Check before moving money",
-    description: "Free. Before the owner moves money between their trading account and another address, says if the two can already be tied together in public on Hyperliquid, or if the transfer would tie them. Moves nothing.",
+    description: "Free. Before the owner moves money between their trading account and another address, says if the two can already be tied together in public on Hyperliquid or Base, or if the transfer would tie them. Moves nothing. Takes up to half a minute.",
     inputSchema: { address: z.string().describe("The other address, 0x and 40 characters") }, annotations: { readOnlyHint: true, openWorldHint: true },
   }, (args) => guard("/agent/ties", args));
 

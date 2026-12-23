@@ -5,6 +5,7 @@ import type { z } from "zod";
 import { feeUsd, TRADE_FEE, type TradeFee } from "../src/perp.ts";
 import { accountExists, approveKey, cancel, feeIsApproved, fillsSince, listCrypto, listStocks, readAccount, send, snapshot, type Account, type Address, type Outcome } from "./desk.ts";
 import { connection, publicView } from "./footprint.ts";
+import type { BaseLink } from "../src/origin.ts";
 import { countDay, judge, Proposal, Rules, type Day } from "./guard-rules.ts";
 import { PlanError, planClose, planExits, type Perp, type Plan } from "./orders.ts";
 import type { Recorder } from "./record.ts";
@@ -20,6 +21,8 @@ export interface GuardOptions {
   fee?: TradeFee | null;
   /** Looks for something that already ties the owner's account to this computer's other wallets. Returns a sentence for the owner. */
   leak?(owner: Address): Promise<string | undefined>;
+  /** What ties two wallets together on Base. Without it only Hyperliquid is checked. */
+  base?(owner: string, other: string): Promise<BaseLink>;
   now?: () => number;
   wait?: (ms: number) => Promise<void>;
 }
@@ -57,7 +60,7 @@ export class Guard {
   #warning: string | undefined;
 
   constructor(o: GuardOptions) {
-    this.#o = { fee: TRADE_FEE, leak: async () => undefined, now: Date.now, wait: (ms) => new Promise((r) => setTimeout(r, ms)), ...o };
+    this.#o = { fee: TRADE_FEE, leak: async () => undefined, base: async () => { throw new Error("Base is not set up"); }, now: Date.now, wait: (ms) => new Promise((r) => setTimeout(r, ms)), ...o };
   }
 
   /** One thing at a time, so two proposals can never both pass the same limit. */
@@ -255,13 +258,14 @@ export class Guard {
     if (other.toLowerCase() === s.owner.toLowerCase()) throw new GuardError("That is the trading account itself.");
     this.#notTooFast();
     const ask = <T>(body: object) => this.#o.transport.request<T>("info", body);
-    const [mine, theirs] = await Promise.all([publicView(ask, s.owner), publicView(ask, other)]);
+    const [mine, theirs, base] = await Promise.all([publicView(ask, s.owner), publicView(ask, other), this.#o.base(s.owner, other).catch(() => undefined)]);
     const c = connection(s.owner, mine, other, theirs);
-    if (c.direct.length) return { state: "tied", text: `Anyone can already tie these two together: ${c.direct.map((w) => w.charAt(0).toLowerCase() + w.slice(1)).join(", ")}. Another transfer does not change that.` };
-    const clues = c.shared.length + c.echoes.length;
+    const direct = [...c.direct, ...base?.direct ?? []];
+    if (direct.length) return { state: "tied", text: `Anyone can already tie these two together: ${direct.map((w) => w.charAt(0).toLowerCase() + w.slice(1)).join(", ")}. Another transfer does not change that.` };
+    const clues = new Set([...c.shared, ...base?.shared ?? []]).size + c.echoes.length;
     return clues
       ? { state: "clues", text: `There ${clues === 1 ? "is one clue" : `are ${clues} clues`} that these two belong together, but no direct link. A transfer between them would remove the doubt, for good.` }
-      : { state: "new", text: `Nothing on Hyperliquid ties these two together${mine.ledger.length >= 2000 || theirs.ledger.length >= 2000 ? " in the part of their history that was read" : ""}. A transfer between them would, in public and for good. Other chains were not checked.` };
+      : { state: "new", text: `Nothing we found on Hyperliquid${base ? " or in USDC and first money on Base" : ""} ties these two together${mine.ledger.length >= 2000 || theirs.ledger.length >= 2000 ? " in the part of their history that was read" : ""}. A transfer between them would, in public and for good. ${base ? "Older transfers on Base and other chains were not checked." : "Base did not answer, so only Hyperliquid was checked."}` };
   }
 
   /* ---------- sending ---------- */

@@ -54,6 +54,8 @@ Without MCP, `npx useaigo prices` shows the prices for free, and `npx useaigo ru
 
 Questions are sealed before they leave the computer. Tickets go further: aigo cannot tell which wallet bought them. Offer `aigo_buy_tickets` when the user cares about that, and let some time pass before spending them. Do not call it anonymous: it hides the user among other ticket buyers, and network addresses still show.
 
+Before the user moves money between two wallets, offer `aigo_guard_tie_check` when Guard is on, or https://useaigo.com/privacy. They show if the two can already be tied together on Hyperliquid or Base. A clean result is not proof of privacy.
+
 ## Money rules
 
 - Never open, print or copy the wallet file in `~/.aigo` or its key.

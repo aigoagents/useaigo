@@ -435,6 +435,17 @@ describe("guard: before money moves", () => {
     assert.equal(s.x.ordersSent().length, 0);
     await s.guard.off(); await assert.rejects(s.guard.ties(friend), /not turned on/);
   });
+  test("adds what Base shows, and says so when Base stays silent", async () => {
+    const other = "0x00000000000000000000000000000000000000d3", x = pretendExchange(), owner = privateKeyToAccount(generatePrivateKey());
+    let link: { direct: string[]; shared: string[] } | undefined = { direct: ["USDC moved between them on Base"], shared: [] };
+    const guard = new Guard({ transport: x.transport, record: new Recorder(path.join(dir, "record-base.jsonl")), invited: async () => true, wait: async () => {}, base: async () => { if (!link) throw new Error("silent"); return link; } });
+    await guard.finish(await owner.signTypedData(await guard.begin(owner.address, 1, AUTO) as any));
+    const tied = await guard.ties(other); assert.ok(tied.state === "tied" && /on Base/.test(tied.text));
+    link = { direct: [], shared: [stranger] }; assert.equal((await guard.ties(other)).state, "clues");
+    link = { direct: [], shared: [] }; assert.match((await guard.ties(other)).text, /Hyperliquid or in USDC and first money on Base/);
+    link = undefined; assert.match((await guard.ties(other)).text, /Base did not answer, so only Hyperliquid was checked/);
+    await guard.off();
+  });
   test("warns the owner about a tied payment wallet, and a failed look never stops Guard", async () => {
     const turnOn = async (leak: () => Promise<string | undefined>) => {
       const x = pretendExchange(), owner = privateKeyToAccount(generatePrivateKey());
