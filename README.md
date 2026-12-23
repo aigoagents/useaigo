@@ -86,6 +86,16 @@ npm run typecheck
 npm run build   # builds the npm package into npm/
 ```
 
+## $AIGO
+
+The only contract address, on Base:
+
+```
+0x9d5E07464395e0fB23A117DEfb2af3eba61cb601
+```
+
+[See it on Basescan](https://basescan.org/token/0x9d5E07464395e0fB23A117DEfb2af3eba61cb601). Compare every character, because anyone can make another token with the same name. You do not need it to use aigo: answers are paid in USDC.
+
 ## Good to know
 
 - aigo Guard trades real money, is new, has had no outside audit and is open to invited wallets only. No real order has gone through it yet.
