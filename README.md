@@ -60,6 +60,7 @@ npm run build   # builds the npm package into npm/
 - aigo Guard trades real money, is new, has had no outside audit and is open to invited wallets only. No real order has gone through it yet.
 - The wallet file in `~/.aigo` is not encrypted. Keep only small amounts in it, and never post it, or its key, in an issue.
 - The post-quantum code comes from [noble](https://github.com/paulmillr/noble-post-quantum), which has had no outside audit yet. Neither has our use of it.
+- News: [@useaigo on X](https://x.com/useaigo).
 - Market information only, not financial advice. Not affiliated with Hyperliquid, Coinbase or Anthropic.
 
 MIT license

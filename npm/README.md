@@ -121,4 +121,6 @@ These are checked in code before anything is signed. aigo's own address is fixed
 
 `npx useaigo guard` lets an AI ask for trades on your own Hyperliquid account while your rules decide. It trades real money, is new, has had no outside audit and is open to invited wallets only. Read [useaigo.com/docs#guard](https://useaigo.com/docs#guard) first.
 
+News: [@useaigo on X](https://x.com/useaigo).
+
 Market information only, not financial advice. Not affiliated with Hyperliquid, Coinbase or Anthropic.
