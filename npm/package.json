@@ -26,7 +26,7 @@
   "bugs": "https://github.com/aigoagents/useaigo/issues",
   "license": "MIT",
   "author": "0xzea20",
-  "mcpName": "io.github.0xzea20/aigo",
+  "mcpName": "io.github.aigoagents/aigo",
   "type": "module",
   "engines": {
     "node": ">=24"

@@ -1,0 +1,24 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.aigoagents/aigo",
+  "title": "aigo",
+  "description": "Perp market data, analysis and position checks for AI agents, paid per answer in USDC with x402.",
+  "version": "0.3.0",
+  "websiteUrl": "https://useaigo.com",
+  "repository": { "url": "https://github.com/aigoagents/useaigo", "source": "github", "subfolder": "npm" },
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "useaigo",
+      "version": "0.3.0",
+      "runtimeHint": "npx",
+      "transport": { "type": "stdio" },
+      "packageArguments": [{ "type": "positional", "value": "mcp" }],
+      "environmentVariables": [
+        { "name": "MAX_USD_PER_CALL", "description": "Most it pays for one answer, in USD", "default": "0.02" },
+        { "name": "MAX_USD_PER_DAY", "description": "Most it pays in one UTC day, in USD", "default": "0.25" },
+        { "name": "AGENT_STOP", "description": "Set to 1 to refuse every payment", "default": "0" }
+      ]
+    }
+  ]
+}
