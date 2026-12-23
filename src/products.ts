@@ -2,7 +2,11 @@ import { z } from "zod";
 import { checkAccount, type Account } from "./account.ts";
 import { analyze, checkPosition, MIN_CANDLES, round } from "./analysis.ts";
 import { BOOK_STEPS, orderCost } from "./depth.ts";
-import { UnsupportedAccount, type Book, type Candle, type Market, type MarketSource } from "./market.ts";
+import { UnsupportedAccount, UpstreamError, type Book, type Candle, type Market, type MarketSource } from "./market.ts";
+import { checkSeller, type SellerRecord } from "./seller.ts";
+
+/** Everything the answers are made from: the exchange, and USDC payments on Base. */
+export interface Source extends MarketSource { seller(address: string): Promise<SellerRecord> }
 
 export class RequestError extends Error {
   status: number;
@@ -10,7 +14,7 @@ export class RequestError extends Error {
 }
 
 export interface Product {
-  id: "data" | "analysis" | "tool" | "depth" | "account";
+  id: "data" | "analysis" | "tool" | "depth" | "account" | "seller";
   name: string;
   path: string;
   priceUsd: string;
@@ -22,7 +26,7 @@ export interface Product {
   sample: { input: Record<string, string | number>; output: Record<string, unknown> };
   query: z.ZodObject;
   /** Checks the request before any payment, then returns the work to do once paid. */
-  prepare(query: unknown, source: MarketSource): Promise<() => Promise<unknown>>;
+  prepare(query: unknown, source: Source): Promise<() => Promise<unknown>>;
 }
 
 function parse<T>(schema: z.ZodType<T>, query: unknown): T {
@@ -71,6 +75,12 @@ const AccountQuery = z.strictObject({
   address: z.string().regex(/^0x[0-9a-fA-F]{40}$/, "must be a wallet address, 0x and 40 characters").describe("The Hyperliquid account to check. Its positions are public"),
 });
 
+const SellerQuery = z.strictObject({
+  address: z.string().regex(/^0x[0-9a-fA-F]{40}$/, "must be a wallet address, 0x and 40 characters").describe("The address that gets the money, called payTo in an x402 price"),
+});
+/** A payment is signed for 60 seconds. An answer that takes longer than this could no longer be paid for. */
+const PATIENCE_MS = 40_000;
+
 const sorters: Record<z.infer<typeof DataQuery>["sort"], (m: Market) => number> = {
   volume: (m) => m.volume24hUsd,
   openInterest: (m) => m.openInterestUsd,
@@ -108,6 +118,14 @@ const HELD: Account = {
     { coin: "BTC", side: "long", valueUsd: 4000, markPrice: 45000, leverage: 5, margin: "shared", marginUsd: 800, profitUsd: 120, liquidationPrice: 34177.22, fundingHourlyPct: 0.00125 },
   ] }],
   own: [{ coin: "ETH", side: "short", valueUsd: 500, markPrice: 1500, leverage: 10, margin: "own", marginUsd: 50, profitUsd: -4, liquidationPrice: 1629.63, fundingHourlyPct: 0.00125 }],
+};
+/** aigo's own receiver on Base, so the example holds aigo to the same rules as everybody else. */
+const TILL = "0xfaBcD149A7CC41c2783587dF1bf57a6E914d360D";
+const who = (n: number) => `0x${String(n).padStart(40, "0")}`;
+const SOLD: SellerRecord = {
+  address: TILL.toLowerCase(), from: Date.UTC(2026, 11, 16, 12), to: Date.UTC(2026, 11, 23, 12),
+  payments: Array.from({ length: 60 }, (_, i) => ({ buyer: who(1 + (i * i) % 23), usd: 0.01, order: 100 + i, at: Date.UTC(2026, 11, 17, i), transaction: `0x${i}` })),
+  sampled: Array.from({ length: 12 }, (_, i) => who(1 + i)), arrivals: [{ from: TILL.toLowerCase(), to: who(1), order: 50 }], contracts: [], signed: { checked: 20, signed: 20 }, agentIds: 0,
 };
 const answer = (p: Pick<Product, "id">, data: object) => ({ product: p.id, asOf: "2026-12-23T12:00:00.000Z", ...data, notice: "Market information only, not financial advice." });
 
@@ -206,6 +224,28 @@ export const products: Product[] = [
       const account = await source.account(address.toLowerCase()).catch((e) => { throw e instanceof UnsupportedAccount ? new RequestError(422, e.message) : e; });
       if (!account.own.length && account.pools.every((p) => !p.holdings.length)) throw new RequestError(422, "This account has no open perp positions on Hyperliquid or trade.xyz");
       return async () => checkAccount(account);
+    },
+  },
+  {
+    id: "seller",
+    name: "Seller check",
+    path: "/v1/tools/seller-check",
+    priceUsd: "0.006",
+    description: "aigo: who really pays an x402 seller, read from USDC payments on Base itself. For one receiving address: payments and buyers of up to a week, how many came back, how much depends on one buyer, and whether buyers got their money from the seller first. Useful before paying a service for the first time. Facts and a fixed reading, not a recommendation.",
+    tags: ["x402", "base", "trust", "reputation", "payments"],
+    sample: { input: { address: TILL }, output: answer({ id: "seller" }, checkSeller(SOLD)) },
+    query: SellerQuery,
+    params: { address: "the address that gets the money (payTo), 0x and 40 characters" },
+    example: `/v1/tools/seller-check?address=${TILL}`,
+    async prepare(query, source) {
+      const { address } = parse(SellerQuery, query);
+      // Reading a week of Base takes seconds, so it starts once the payment is checked. If it fails, nothing is charged.
+      return async () => {
+        let timer: NodeJS.Timeout | undefined;
+        const late = new Promise<never>((_, no) => { timer = setTimeout(() => no(new UpstreamError("Base is slow right now and this seller is still being read. Ask again in a minute")), PATIENCE_MS); });
+        const read = source.seller(address).catch((cause: Error) => { throw new UpstreamError(cause.message.startsWith("Too many") ? cause.message : "Base did not answer", { cause }); });
+        try { return checkSeller(await Promise.race([read, late])); } finally { clearTimeout(timer); }
+      };
     },
   },
 ];

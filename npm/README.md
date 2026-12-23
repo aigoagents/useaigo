@@ -66,6 +66,9 @@ console.log(check.liquidationPrice);
 
 const mine = await aigo.accountCheck({ address: "0x..." }); // your Hyperliquid account
 console.log(mine.breaksFirst, mine.ifAllMarketsFall);
+
+const shop = await aigo.sellerCheck({ address: "0x..." }); // payTo in an x402 price
+console.log(shop.reading, shop.buyers, shop.traced.paidBySellerFirst);
 ```
 
 | Call | Price |
@@ -76,6 +79,7 @@ console.log(mine.breaksFirst, mine.ifAllMarketsFall);
 | `positionCheck({ coin, side, leverage, margin })` | $0.002 |
 | `orderCost({ coin, side, usd })` | $0.003 |
 | `accountCheck({ address })` | $0.004 |
+| `sellerCheck({ address })` | $0.006 |
 | `buyTickets()` | $0.02 for 20 |
 | `pay(url, { method, body, maxUsd })` | set by the shop |
 | `shops()` | free |
@@ -101,6 +105,7 @@ Tickets pay for later answers without a wallet, and aigo cannot tell which walle
 The same wallet can buy from other sellers that take x402 version 2 and USDC on Base, inside the same limits.
 
 ```sh
+npx useaigo check https://api.example.com/search   # who really pays this seller, $0.006
 npx useaigo allow https://api.example.com/search   # shows price and receiver, then asks you
 npx useaigo pay "https://api.example.com/search?q=base"
 npx useaigo shops

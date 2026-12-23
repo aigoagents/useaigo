@@ -90,6 +90,39 @@ export interface AccountCheck {
   positions: { coin: string; side: "long" | "short"; valueUsd: number; shareOfAllPct: number; leverage: number; margin: "shared" | "own"; profitUsd: number; markPrice: number; liquidationPrice: number | null; moveToLiquidationPct: number | null }[];
   assumptions: string;
 }
+/** Fixed rules over what Base shows. It describes the payments and is no recommendation. */
+export type SellerReading = "no payments" | "money goes in a circle" | "too little to say" | "one buyer carries it" | "buyers share a source" | "many separate buyers";
+export interface SellerCheck {
+  address: string;
+  reading: SellerReading;
+  /** USDC transfers to this address in the time that was read. */
+  payments: number;
+  usd: number;
+  typicalUsd: number | null;
+  buyers: number;
+  returningBuyers: number;
+  /** Share of all payments made by the most active buyer. */
+  biggestBuyerPct: number;
+  lastPaymentAt: string | null;
+  /** Up to 40 buyers whose own money was followed one step back. */
+  traced: {
+    buyers: number;
+    /** Got USDC from the seller before they paid it. */
+    paidBySellerFirst: number;
+    /** The address that sent USDC to most of them before they paid. */
+    sharedSource: { address: string; buyers: number; isContract: boolean } | null;
+  };
+  /** Of the newest payments, how many the buyer signed off chain, as x402 does. */
+  signedPayments: { checked: number; signed: number };
+  isContract: boolean;
+  /** ERC-8004 identities the address holds on Base. */
+  agentIds: number | null;
+  readFrom: string;
+  readTo: string;
+  hoursRead: number;
+  notes: string[];
+  method: string;
+}
 /** aigo's signature under what it delivered, to whom and when. Check one at useaigo.com/proof. */
 export interface Receipt {
   format: string;
@@ -131,6 +164,8 @@ export interface Aigo {
   orderCost(query: { coin: string; side: "buy" | "sell"; usd: number }): Promise<Paid<OrderCost>>;
   /** $0.004. All open positions of a Hyperliquid account together, and what would be liquidated first. */
   accountCheck(query: { address: string }): Promise<Paid<AccountCheck>>;
+  /** $0.006. Who really pays an x402 seller, read from Base. The address is `payTo` in its price. */
+  sellerCheck(query: { address: string }): Promise<Paid<SellerCheck>>;
   /** $0.02 for 20 tickets. Later answers use them up, $0.001 each, and aigo cannot tell which wallet bought them. */
   buyTickets(): Promise<{ bought: number; left: number; transaction: string | undefined }>;
   /** Free. Tickets on this computer that are not used yet. */
@@ -168,6 +203,7 @@ export function createAigo(options: AigoOptions = {}): Aigo {
     positionCheck: (query) => buy("/v1/tools/position-check", query),
     orderCost: (query) => buy("/v1/tools/order-cost", query),
     accountCheck: (query) => buy("/v1/tools/account-check", query),
+    sellerCheck: (query) => buy("/v1/tools/seller-check", query),
     buyTickets: () => buyer(true).buyTickets(),
     ticketsLeft: () => purseOf(limits).left(),
     async pay(url, { method, body, maxUsd } = {}) {

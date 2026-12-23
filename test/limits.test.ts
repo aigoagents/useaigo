@@ -55,8 +55,8 @@ test("finds a USDC transfer between two wallets, newest blocks first, and gives 
     return { found, asked };
   };
   const hit = await run(2);
-  assert.ok(hit.found && hit.asked.length === 2 && Number(hit.asked[0].fromBlock) === Number(hit.asked[1].toBlock) + 1);
+  assert.ok(hit.found && hit.asked.length === 8 && Number(hit.asked[0].fromBlock) === Number(hit.asked[1].toBlock) + 1);
   assert.ok(Number(hit.asked[0].toBlock) - Number(hit.asked[0].fromBlock) < 50_000);
   const none = await run(0);
-  assert.ok(!none.found && none.asked.length === 40);
+  assert.ok(!none.found && none.asked.length === 64);
 });

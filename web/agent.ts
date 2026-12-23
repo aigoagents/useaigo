@@ -22,7 +22,7 @@ import { guardServer, newToken } from "./guard-server.ts";
 import { Guard } from "./guard.ts";
 import { chain, home, limits, readKey, run, seal, site, walletFile } from "./home.ts";
 import { serveMcp } from "./mcp.ts";
-import type { AccountCheck } from "./sdk.ts";
+import type { AccountCheck, SellerCheck } from "./sdk.ts";
 import { fingerprintOf, keyFileFor, readRecordKey, Recorder, verifyRecord } from "./record.ts";
 
 const HELP = `aigo buyer agent. Buys perp market answers from ${site}
@@ -33,6 +33,7 @@ Pays in ${chain.currency} on ${chain.name}${chain.live ? ". This is real money" 
   ${run} run        pick a market, buy the answers, print a report
   ${run} run --coin ETH --side long --leverage 5 --margin 100
   ${run} account <address>   check all open positions of a Hyperliquid account, $0.004
+  ${run} check <address>     who really pays an x402 seller, read from Base, $0.006. Takes a web address or a 0x address
   ${run} tickets    buy 20 private tickets for $0.02. aigo cannot tell which wallet bought them
   ${run} allow <address>   approve another x402 shop, after showing its price and who is paid
   ${run} pay <address>     buy from an approved shop. Also: --max 0.05, --method POST, --body '{"q":"x"}', --body @file.json, --out file
@@ -157,6 +158,7 @@ async function allow(o: Order) {
   console.log(`Price:   ${unitsToUsd(offer.price)} ${chain.currency} for this page. Its other pages may cost more`);
   for (const a of offer.payTo) console.log(`Paid to: ${a}${fresh.includes(a) ? (known.length ? "  NEW, not the one you approved before" : "") : "  approved before"}`);
   if (!fresh.length) { console.log("Nothing new to approve."); return; }
+  console.log(`See who really pays them first, $0.006: ${run} check ${o.url}`);
   const l = limits();
   console.log(`\nYour agent may then buy anything on ${url.host} without asking, up to ${unitsToUsd(l.maxPerCall)} at a time and ${unitsToUsd(l.maxPerDay)} a day in total.`);
   console.log("The shop sees your agent's wallet and everything it asks. aigo does not check shops, and a bad one can take the money and send nothing.");
@@ -196,6 +198,28 @@ async function account(address: string) {
   if (d.positionCount > 10) console.log(`  and ${d.positionCount - 10} more`);
   console.log("These are estimates, not advice.");
 }
+/** Buys the check of a seller. A web address is asked for its price first, which is free, to learn where the money goes. */
+async function check(o: Order) {
+  let to = [o.url];
+  if (!/^0x[0-9a-fA-F]{40}$/.test(o.url)) {
+    const offer = await offerOf(o, chain);
+    if (offer.price === undefined) throw new Error("That page is free, so there is nobody to pay");
+    console.log(`${shopUrl(o.url).host} asks ${unitsToUsd(offer.price)} ${chain.currency} for this page`);
+    to = offer.payTo;
+  }
+  const l = limits(), key = readKey();
+  if (!key && !purseOf(l).left()) throw new Error(`No wallet yet. Run: ${run} wallet`);
+  if (to.length > 1) console.log(`It names ${to.length} receivers. This checks the first. The others: ${to.slice(1).join(", ")}`);
+  const { data: d, transaction } = await createBuyer(site, key, l, console.log, seal)(`/v1/tools/seller-check?${new URLSearchParams({ address: to[0]! })}`) as { data: SellerCheck; transaction?: string };
+  if (transaction) console.log(`  ${chain.explorer}/tx/${transaction}`);
+  const some = (n: number, word: string) => `${n.toLocaleString("en-US")} ${word}${n === 1 ? "" : "s"}`;
+  console.log(`Paid to: ${d.address}\nReading: ${d.reading}`);
+  console.log(`${some(d.payments, "payment")} from ${some(d.buyers, "buyer")} in ${d.hoursRead >= 48 ? some(Math.round(d.hoursRead / 24), "day") : some(Math.round(d.hoursRead), "hour")}, $${d.usd.toLocaleString("en-US")} in all`);
+  if (d.payments) console.log(`${some(d.returningBuyers, "buyer")} came back. The most active one made ${d.biggestBuyerPct}% of the payments`);
+  if (d.traced.buyers) console.log(`Of ${some(d.traced.buyers, "buyer")} traced, ${d.traced.paidBySellerFirst} got USDC from this seller before paying it`);
+  for (const n of d.notes) console.log(`  ${n}`);
+  console.log("This is what Base shows, not a promise that the shop is good.");
+}
 function listShops() {
   const list = shopsOf(limits()).all();
   if (!list.length) console.log(`No shops yet. Approve one with: ${run} allow https://...`);
@@ -220,10 +244,11 @@ try {
   const { values, positionals } = parseArgs({ allowPositionals: true, options: { ...TOUR_OPTIONS, to: { type: "string" }, method: { type: "string" }, body: { type: "string" }, max: { type: "string" }, out: { type: "string" }, force: { type: "boolean" }, file: { type: "string" }, key: { type: "string" }, help: { type: "boolean", short: "h" } } });
   const [command, ...rest] = positionals;
   if (values.help || !command) console.log(HELP);
-  else if (command === "allow" || command === "pay" || command === "block") {
+  else if (command === "allow" || command === "pay" || command === "check" || command === "block") {
     const [target, ...more] = rest;
     if (!target || more.length) throw new Error(`Name one ${command === "block" ? "shop" : "address"}, for example: ${run} ${command} ${command === "block" ? "api.example.com" : "https://api.example.com/search"}`);
     if (command === "allow") await allow(order(target, values));
+    else if (command === "check") await check(order(target, values));
     else if (command === "pay") await pay(order(target, values), values.max, values.out);
     else console.log(shopsOf(limits()).remove(target) ? `${target} is no longer approved.` : `${target} was not on the list.`);
   } else if (command === "account") {
