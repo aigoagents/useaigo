@@ -10,7 +10,7 @@ export interface Limits {
   stopped: boolean;
   ledgerFile: string;
 }
-export interface Quote { scheme: string; network: string; asset: string; amount: string; payTo: string; maxTimeoutSeconds: number }
+export interface Quote { scheme: string; network: string; asset: string; amount: string; payTo: string; maxTimeoutSeconds: number; extra?: Record<string, unknown> | undefined }
 
 export function usdToUnits(value: string): bigint {
   const m = /^(\d+)(?:\.(\d{1,6}))?$/.exec(value.trim());
@@ -30,15 +30,24 @@ export function spentToday(file: string): bigint {
   return day === today() ? BigInt(spent) : 0n;
 }
 
+/** Why this kind of payment is never made, whoever asks for it. */
+export function refusal(quote: Quote, chain: Chain): string | undefined {
+  if (quote.scheme !== "exact") return `payment scheme "${quote.scheme}" is not allowed`;
+  if (quote.network !== chain.network) return `network ${quote.network} is not ${chain.name}`;
+  if (quote.asset.toLowerCase() !== chain.usdc.toLowerCase()) return `token ${quote.asset} is not ${chain.currency}`;
+  // The other way, Permit2, can come with a permission over the whole balance. This one signs a single transfer of the exact price.
+  if ((quote.extra?.assetTransferMethod ?? "eip3009") !== "eip3009") return `payment method "${quote.extra?.assetTransferMethod}" is not allowed`;
+  if (!/^0x[0-9a-fA-F]{40}$/.test(quote.payTo)) return "the receiver is not an address";
+  if (!(quote.maxTimeoutSeconds <= 300)) return "the payment would stay valid for too long";
+  if (!/^\d{1,30}$/.test(quote.amount) || BigInt(quote.amount) === 0n) return "the price is not a valid amount";
+}
+
 /** Returns a refusal reason, or undefined after booking the amount against today's limit. */
 export function reserve(quote: Quote, limits: Limits): string | undefined {
   if (limits.stopped) return "the stop switch is on";
-  if (quote.scheme !== "exact") return `payment scheme "${quote.scheme}" is not allowed`;
-  if (quote.network !== limits.chain.network) return `network ${quote.network} is not ${limits.chain.name}`;
-  if (quote.asset.toLowerCase() !== limits.chain.usdc.toLowerCase()) return `token ${quote.asset} is not ${limits.chain.currency}`;
+  const never = refusal(quote, limits.chain);
+  if (never) return never;
   if (!limits.allowedPayTo.some((a) => a.toLowerCase() === quote.payTo.toLowerCase())) return `receiver ${quote.payTo} is not on the allowlist`;
-  if (!(quote.maxTimeoutSeconds <= 300)) return "the payment would stay valid for too long";
-  if (!/^\d+$/.test(quote.amount) || BigInt(quote.amount) === 0n) return "the price is not a valid amount";
   const amount = BigInt(quote.amount);
   if (amount > limits.maxPerCall) return `${unitsToUsd(amount)} is over the ${unitsToUsd(limits.maxPerCall)} limit per call`;
 

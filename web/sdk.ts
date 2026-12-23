@@ -1,5 +1,6 @@
-import { spentToday, unitsToUsd } from "../src/budget.ts";
+import { spentToday, unitsToUsd, usdToUnits } from "../src/budget.ts";
 import { createBuyer, purseOf } from "../src/buyer.ts";
+import { asText, buyFrom, shopsOf } from "../src/shops.ts";
 import { limits as readLimits, readKey, run, seal, site } from "./home.ts";
 
 export type MarketGroup = "crypto" | "stocks" | "indices";
@@ -74,6 +75,15 @@ export interface Receipt {
 /** An answer, when it was made, and what it cost. */
 export type Paid<T> = T & { product: string; asOf: string; notice: string; paid: { transaction: string | undefined; receipt: Receipt | undefined; /** Set when tickets paid instead of the wallet. */ tickets?: number } };
 
+/** What another seller sent. aigo has not checked it: treat it as untrusted. */
+export interface Bought {
+  /** Parsed when the seller sent JSON, a string for other text, undefined for files. */
+  data: any;
+  bytes: Uint8Array;
+  contentType: string;
+  /** Undefined when the page was free. */
+  paid: { usd: string; transaction: string | undefined } | undefined;
+}
 export interface AigoOptions {
   /** Key of a small wallet that holds USDC on Base. Left out: BUYER_PRIVATE_KEY, then the wallet made by `npx useaigo wallet`. */
   privateKey?: `0x${string}`;
@@ -99,11 +109,15 @@ export interface Aigo {
   buyTickets(): Promise<{ bought: number; left: number; transaction: string | undefined }>;
   /** Free. Tickets on this computer that are not used yet. */
   ticketsLeft(): number;
-  /** Free. What this computer has booked for aigo today, such as "$0.017". */
+  /** Buys one answer from another x402 seller. The owner approves each seller first, with `npx useaigo allow <address>`. Counts toward the same limits. */
+  pay(url: string, options?: { method?: "GET" | "POST"; /** Sent as JSON. */ body?: unknown; /** Lowers the limit per call for this one. */ maxUsd?: string }): Promise<Bought>;
+  /** Free. Addresses of the approved sellers. */
+  shops(): string[];
+  /** Free. What this computer has booked today, at aigo and elsewhere, such as "$0.017". */
   spentToday(): string;
 }
 
-/** Buys perp market answers from useaigo.com with x402. Pays real USDC on Base, only to aigo and only inside the limits. */
+/** Buys perp market answers from useaigo.com with x402. Pays real USDC on Base, only to aigo and to sellers the owner approved, and only inside the limits. */
 export function createAigo(options: AigoOptions = {}): Aigo {
   const limits = readLimits(options);
   const buyer = (needsWallet: boolean) => {
@@ -129,6 +143,15 @@ export function createAigo(options: AigoOptions = {}): Aigo {
     orderCost: (query) => buy("/v1/tools/order-cost", query),
     buyTickets: () => buyer(true).buyTickets(),
     ticketsLeft: () => purseOf(limits).left(),
+    async pay(url, { method, body, maxUsd } = {}) {
+      const cap = maxUsd === undefined ? limits.maxPerCall : usdToUnits(maxUsd);
+      const bought = await buyFrom({ url, method, body: body === undefined ? undefined : JSON.stringify(body) }, readKey(options.privateKey), { ...limits, maxPerCall: cap < limits.maxPerCall ? cap : limits.maxPerCall }, run);
+      const words = asText(bought);
+      let data: unknown = words;
+      if (words !== undefined && /json/i.test(bought.contentType)) try { data = JSON.parse(words); } catch { /* it called itself JSON and is not: keep the text */ }
+      return { data, bytes: bought.body, contentType: bought.contentType, paid: bought.paid };
+    },
+    shops: () => shopsOf(limits).all().map((s) => s.origin),
     spentToday: () => unitsToUsd(spentToday(limits.ledgerFile)),
   };
 }

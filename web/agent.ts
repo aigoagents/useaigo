@@ -1,11 +1,14 @@
 // The buyer agent people download from the site as one file, aigo-agent.mjs.
 // The server puts the AIGO line on top, see home.ts. The npm package useaigo runs the same program.
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { createBuyer } from "../src/buyer.ts";
+import { unitsToUsd } from "../src/budget.ts";
+import { asText, buyFrom, offerOf, purchasesFile, shopsOf, shopUrl, store, type Order } from "../src/shops.ts";
 import { sentUsdc } from "../src/funding.ts";
 import { tour, TOUR_OPTIONS } from "../src/tour.ts";
 import { HttpTransport } from "@nktkas/hyperliquid";
@@ -29,6 +32,11 @@ Pays in ${chain.currency} on ${chain.name}${chain.live ? ". This is real money" 
   ${run} run        pick a market, buy the answers, print a report
   ${run} run --coin ETH --side long --leverage 5 --margin 100
   ${run} tickets    buy 20 private tickets for $0.02. aigo cannot tell which wallet bought them
+  ${run} allow <address>   approve another x402 shop, after showing its price and who is paid
+  ${run} pay <address>     buy from an approved shop. Also: --max 0.05, --method POST, --body '{"q":"x"}', --body @file.json, --out file
+  ${run} shops      list the approved shops and the last purchases
+  ${run} block <shop>      take an approval back
+
   ${run} mcp        for AI apps: lets Claude and others buy through this agent
   ${run} skill      save a guide to aigo in Claude's skills folder
 
@@ -116,6 +124,55 @@ function wallet() {
   console.log(chain.live ? "Send it a dollar or two of USDC on Base, no more. It needs no ETH. Whoever sends it is tied to this wallet in public." : "Get test USDC on Base Sepolia at https://faucet.circle.com. Never send real money here.");
 }
 
+const order = (url: string, v: { method?: string | undefined; body?: string | undefined }): Order => {
+  const method = v.method?.toUpperCase();
+  if (method && method !== "GET" && method !== "POST") throw new Error("--method is GET or POST");
+  return { url, method: method as Order["method"], body: v.body?.startsWith("@") ? readFileSync(v.body.slice(1), "utf8") : v.body };
+};
+async function allow(o: Order) {
+  const url = shopUrl(o.url), shops = shopsOf(limits());
+  if (url.origin === new URL(site).origin) throw new Error("aigo is built in and needs no approval");
+  const offer = await offerOf(o, chain);
+  if (offer.price === undefined) throw new Error("That page is free, so there is nothing to approve");
+  const known = shops.find(url)?.payTo ?? [], fresh = offer.payTo.filter((a) => !known.includes(a.toLowerCase()));
+  console.log(`Shop:    ${url.host}`);
+  if (offer.description) console.log(`It says: ${offer.description}`);
+  console.log(`Price:   ${unitsToUsd(offer.price)} ${chain.currency} for this page. Its other pages may cost more`);
+  for (const a of offer.payTo) console.log(`Paid to: ${a}${fresh.includes(a) ? (known.length ? "  NEW, not the one you approved before" : "") : "  approved before"}`);
+  if (!fresh.length) { console.log("Nothing new to approve."); return; }
+  const l = limits();
+  console.log(`\nYour agent may then buy anything on ${url.host} without asking, up to ${unitsToUsd(l.maxPerCall)} at a time and ${unitsToUsd(l.maxPerDay)} a day in total.`);
+  console.log("The shop sees your agent's wallet and everything it asks. aigo does not check shops, and a bad one can take the money and send nothing.");
+  // Approval is for a person at the keyboard. An AI that starts this command gets no further than here.
+  if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error("Run this yourself in a terminal to approve it");
+  const io = createInterface({ input: process.stdin, output: process.stdout });
+  const answer = await io.question(`Type ${url.host} to approve it: `);
+  io.close();
+  if (answer.trim() !== url.host) { console.log("Not approved."); return; }
+  shops.allow(url.origin, offer.payTo);
+  console.log(`Approved. Try: ${run} pay ${o.url}`);
+}
+async function pay(o: Order, max?: string, out?: string) {
+  if (out && existsSync(out)) throw new Error(`${out} exists already`);
+  const l = limits(max ? { maxUsdPerCall: max } : {}), bought = await buyFrom(o, readKey(), l, run);
+  if (bought.paid) console.error(`Paid ${bought.paid.usd} ${chain.currency}${bought.paid.transaction ? `\n  ${chain.explorer}/tx/${bought.paid.transaction}` : ""}`);
+  else console.error("This page was free.");
+  const words = asText(bought);
+  if (out) { writeFileSync(out, bought.body, { flag: "wx" }); console.error(`Saved ${out}`); }
+  // Control characters from a stranger could repaint the terminal.
+  else if (words !== undefined) console.log(words.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, ""));
+  else console.error(`Saved ${store(bought, l)}`);
+}
+function listShops() {
+  const list = shopsOf(limits()).all();
+  if (!list.length) console.log(`No shops yet. Approve one with: ${run} allow https://...`);
+  for (const s of list) console.log(`${new URL(s.origin).host}\n  since ${s.added.slice(0, 10)}, paid to ${s.payTo.join(", ")}`);
+  let lines: string[] = [];
+  try { lines = readFileSync(purchasesFile(limits()), "utf8").trim().split("\n").slice(-5); } catch { /* none yet */ }
+  if (lines.length) console.log("\nLast purchases");
+  for (const p of lines.map((x) => JSON.parse(x) as { at: string; usd: string; url: string; outcome: string })) console.log(`  ${p.at.slice(0, 16).replace("T", " ")}  ${p.usd}  ${new URL(p.url).host}  ${p.outcome}`);
+}
+
 function skill(to = path.join(homedir(), ".claude", "skills"), force = false) {
   const file = path.join(path.resolve(to), "aigo", "SKILL.md");
   let old: string | undefined;
@@ -127,12 +184,19 @@ function skill(to = path.join(homedir(), ".claude", "skills"), force = false) {
 }
 
 try {
-  const { values, positionals } = parseArgs({ allowPositionals: true, options: { ...TOUR_OPTIONS, to: { type: "string" }, force: { type: "boolean" }, help: { type: "boolean", short: "h" } } });
+  const { values, positionals } = parseArgs({ allowPositionals: true, options: { ...TOUR_OPTIONS, to: { type: "string" }, method: { type: "string" }, body: { type: "string" }, max: { type: "string" }, out: { type: "string" }, force: { type: "boolean" }, help: { type: "boolean", short: "h" } } });
   const [command, ...rest] = positionals;
   if (values.help || !command) console.log(HELP);
-  else if (rest.length) throw new Error(`Unknown: ${rest.join(" ")}. Run it with --help`);
+  else if (command === "allow" || command === "pay" || command === "block") {
+    const [target, ...more] = rest;
+    if (!target || more.length) throw new Error(`Name one ${command === "block" ? "shop" : "address"}, for example: ${run} ${command} ${command === "block" ? "api.example.com" : "https://api.example.com/search"}`);
+    if (command === "allow") await allow(order(target, values));
+    else if (command === "pay") await pay(order(target, values), values.max, values.out);
+    else console.log(shopsOf(limits()).remove(target) ? `${target} is no longer approved.` : `${target} was not on the list.`);
+  } else if (rest.length) throw new Error(`Unknown: ${rest.join(" ")}. Run it with --help`);
   else if (command === "prices") await prices();
   else if (command === "wallet") wallet();
+  else if (command === "shops") listShops();
   else if (command === "run") {
     const key = readKey();
     if (!key) throw new Error(`No wallet yet. Run: ${run} wallet`);

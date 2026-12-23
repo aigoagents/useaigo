@@ -34,7 +34,7 @@ On Windows, write `cmd /c npx` in place of `npx`. For other apps, the SDK and al
 
 | Question | File |
 |---|---|
-| What can it spend, and who can it pay? | `src/budget.ts`, `src/buyer.ts`, `scripts/build-npm.ts` |
+| What can it spend, and who can it pay? | `src/budget.ts`, `src/buyer.ts`, `src/shops.ts`, `scripts/build-npm.ts` |
 | Where is the wallet's key? | `web/home.ts`, `web/agent.ts` |
 | How are questions sealed and answers signed? | `src/seal.ts` |
 | How do private tickets work? | `src/tickets.ts`, `src/purse.ts` |

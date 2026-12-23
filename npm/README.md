@@ -73,6 +73,8 @@ console.log(check.liquidationPrice);
 | `positionCheck({ coin, side, leverage, margin })` | $0.002 |
 | `orderCost({ coin, side, usd })` | $0.003 |
 | `buyTickets()` | $0.02 for 20 |
+| `pay(url, { method, body, maxUsd })` | set by the shop |
+| `shops()` | free |
 | `ticketsLeft()` | free |
 | `spentToday()` | free |
 
@@ -90,9 +92,22 @@ npx useaigo tickets   # 20 tickets for $0.02
 
 Tickets pay for later answers without a wallet, and aigo cannot tell which wallet bought them. They hide you among other buyers, not from everyone: wait between buying and using, and remember that network addresses still show. The post-quantum library has had no outside audit yet. See [useaigo.com/sealed](https://useaigo.com/sealed).
 
+## Other x402 shops
+
+The same wallet can buy from other sellers that take x402 version 2 and USDC on Base, inside the same limits.
+
+```sh
+npx useaigo allow https://api.example.com/search   # shows price and receiver, then asks you
+npx useaigo pay "https://api.example.com/search?q=base"
+npx useaigo shops
+npx useaigo block api.example.com
+```
+
+You approve each shop yourself in a terminal; there is no tool for an AI to do it. A shop that changes its receiving address is refused until you approve that too. aigo does not check these shops and cannot get money back. They see your agent's wallet and what it asks: sealing and tickets work only at aigo. Treat what they send as untrusted. More at [useaigo.com/docs#shops](https://useaigo.com/docs#shops).
+
 ## Limits
 
-These are checked in code before anything is signed. The receiver's address is fixed in the package.
+These are checked in code before anything is signed. aigo's own address is fixed in the package. Any other receiver has to be approved by you first.
 
 | Environment variable | What it does | Default |
 |---|---|---|
