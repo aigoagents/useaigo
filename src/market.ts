@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { Account, Holding, Pool } from "./account.ts";
 
 export type Group = "crypto" | "stocks" | "indices";
 export interface Market {
@@ -22,7 +23,11 @@ export interface MarketSource {
   candles(coin: string): Promise<Candle[]>;
   /** The live order book. `digits` groups prices to that many significant digits. */
   book(coin: string, digits?: number): Promise<Book>;
+  /** Open positions of any account, and the money behind them. `address` in lower case. */
+  account(address: string): Promise<Account>;
 }
+/** The account works in a way aigo cannot calculate correctly. */
+export class UnsupportedAccount extends Error {}
 
 export class UpstreamError extends Error {}
 
@@ -37,6 +42,16 @@ const Snapshot = z.tuple([
 const Categories = z.array(z.tuple([z.string(), z.string()]));
 const Level = z.object({ px: num, sz: num });
 const L2 = z.object({ time: z.number(), levels: z.tuple([z.array(Level), z.array(Level)]) });
+const State = z.object({
+  crossMarginSummary: z.object({ accountValue: num }),
+  crossMaintenanceMarginUsed: num,
+  assetPositions: z.array(z.object({ position: z.object({
+    coin: z.string(), szi: num, positionValue: num, unrealizedPnl: num, marginUsed: num,
+    leverage: z.object({ type: z.enum(["cross", "isolated"]), value: z.number() }),
+    liquidationPx: num.nullable(),
+  }) })),
+});
+const Wallet = z.object({ portfolioMarginEnabled: z.boolean().optional(), tokenToAvailableAfterMaintenance: z.array(z.tuple([z.number(), num])).optional() });
 const Candles = z.array(z.object({ t: z.number(), h: num, l: num, c: num }));
 
 /** Caches one value for ttlMs and shares a single in-flight request between callers. */
@@ -52,20 +67,22 @@ function cached<T>(ttlMs: number, load: () => Promise<T>) {
   };
 }
 
-/** Hyperliquid allows 1200 weight a minute per IP. Candles cost about 24 each, order books 2, prices 480 a minute in all.
- *  Candles and books are loaded before payment, so without a cap, free quotes for many markets could use up the whole allowance. */
-const CANDLE_LOADS_PER_MINUTE = 24;
+/** Hyperliquid allows 1200 weight a minute per IP. Candles cost about 24 each, order books 2, accounts 6, prices 480 a minute in all.
+ *  Candles, books and accounts are loaded before payment, so without a cap, free quotes for many markets could use up the whole allowance. */
+const CANDLE_LOADS_PER_MINUTE = 18;
 const BOOK_LOADS_PER_MINUTE = 60;
+const ACCOUNT_LOADS_PER_MINUTE = 24;
 
 /** Public Hyperliquid market data. Read-only: no key, no orders. */
 export class Hyperliquid implements MarketSource {
   #candles = new Map<string, () => Promise<Candle[]>>();
   #books = new Map<string, () => Promise<Book>>();
-  #loads = { candles: [] as number[], books: [] as number[] };
+  #accounts = new Map<string, { at: number; data: Promise<Account> }>();
+  #loads = { candles: [] as number[], books: [] as number[], accounts: [] as number[] };
 
-  #room(kind: "candles" | "books", most: number) {
+  #room(kind: "candles" | "books" | "accounts", most: number) {
     const now = Date.now(), recent = this.#loads[kind].filter((t) => now - t < 60_000);
-    if (recent.length >= most) throw new UpstreamError("Too many different markets were requested. Try again in a minute");
+    if (recent.length >= most) throw new UpstreamError(`Too many different ${kind === "accounts" ? "accounts" : "markets"} were requested. Try again in a minute`);
     this.#loads[kind] = [...recent, now];
   }
 
@@ -90,20 +107,22 @@ export class Hyperliquid implements MarketSource {
     return parsed.data;
   }
 
-  crypto = cached(5_000, () => this.#board({ type: "metaAndAssetCtxs" }, () => "crypto"));
+  #main = cached(5_000, async () => this.#parse(Snapshot, await this.#info({ type: "metaAndAssetCtxs" })));
+  #xyz = cached(5_000, async () => this.#parse(Snapshot, await this.#info({ type: "metaAndAssetCtxs", dex: "xyz" })));
+
+  crypto = cached(5_000, async () => this.#board(await this.#main(), () => "crypto"));
 
   /** Stock and index perps are run by trade.xyz on its own order books inside Hyperliquid. */
   stocks = cached(5_000, async () => {
     const kinds = await this.#kinds();
-    return this.#board({ type: "metaAndAssetCtxs", dex: "xyz" }, (name) => {
+    return this.#board(await this.#xyz(), (name) => {
       const kind = kinds.get(name);
       return kind === "stocks" || kind === "indices" ? kind : undefined;
     });
   });
   #kinds = cached(600_000, async () => new Map(this.#parse(Categories, await this.#info({ type: "perpCategories" }))));
 
-  async #board(request: object, group: (name: string) => Group | undefined): Promise<Market[]> {
-    const [meta, stats] = this.#parse(Snapshot, await this.#info(request));
+  #board([meta, stats]: z.infer<typeof Snapshot>, group: (name: string) => Group | undefined): Market[] {
     if ((meta.collateralToken ?? 0) !== 0) throw new UpstreamError("Market data source changed its settlement currency");
     if (meta.universe.length !== stats.length) throw new UpstreamError("Market data source sent mismatched lists");
     return meta.universe.flatMap((asset, i): Market[] => {
@@ -159,5 +178,43 @@ export class Hyperliquid implements MarketSource {
       this.#books.set(key, load);
     }
     return load();
+  }
+
+  account(address: string): Promise<Account> {
+    const now = Date.now();
+    for (const [k, v] of this.#accounts) if (now - v.at > 10_000) this.#accounts.delete(k); else break; // oldest first
+    const known = this.#accounts.get(address);
+    if (known) return known.data;
+    this.#room("accounts", ACCOUNT_LOADS_PER_MINUTE);
+    const data = this.#account(address);
+    this.#accounts.set(address, { at: now, data });
+    data.catch(() => this.#accounts.delete(address));
+    return data;
+  }
+  async #account(user: string): Promise<Account> {
+    const ask = async <T>(schema: z.ZodType<T>, body: object) => this.#parse(schema, await this.#info({ ...body, user }));
+    const [main, xyz, wallet, ...boards] = await Promise.all([
+      ask(State, { type: "clearinghouseState" }), ask(State, { type: "clearinghouseState", dex: "xyz" }), ask(Wallet, { type: "spotClearinghouseState" }),
+      this.#main(), this.#xyz(),
+    ]);
+    if (wallet.portfolioMarginEnabled) throw new UnsupportedAccount("This account uses portfolio margin, which the account check cannot work out yet");
+    const funding = new Map(boards.flatMap(([meta, stats]) => meta.universe.map((a, i) => [a.name, Number(stats[i]?.funding) * 100] as const)));
+    const holdings = (s: z.infer<typeof State>) => s.assetPositions.filter(({ position: p }) => p.szi !== 0).map(({ position: p }): Holding => ({
+      coin: p.coin, side: p.szi > 0 ? "long" : "short", valueUsd: p.positionValue, markPrice: p.positionValue / Math.abs(p.szi),
+      leverage: p.leverage.value, margin: p.leverage.type === "cross" ? "shared" : "own", marginUsd: p.marginUsed, profitUsd: p.unrealizedPnl,
+      liquidationPrice: p.liquidationPx, fundingHourlyPct: Number.isFinite(funding.get(p.coin)) ? funding.get(p.coin)! : null,
+    }));
+    const all = [holdings(main), holdings(xyz)] as const;
+    const shared = (h: Holding[]) => h.filter((x) => x.margin === "shared");
+    const need = [main.crossMaintenanceMarginUsed, xyz.crossMaintenanceMarginUsed] as const;
+    // A unified account has one purse for both exchanges, and Hyperliquid says what is left of USDC (token 0) after maintenance.
+    const spare = wallet.tokenToAvailableAfterMaintenance?.find(([token]) => token === 0)?.[1];
+    const pools: Pool[] = wallet.tokenToAvailableAfterMaintenance
+      ? [{ name: "unified account", equityUsd: (spare ?? 0) + need[0] + need[1], maintenanceUsd: need[0] + need[1], holdings: shared(all.flat()) }]
+      : [
+        { name: "main account", equityUsd: main.crossMarginSummary.accountValue, maintenanceUsd: need[0], holdings: shared(all[0]) },
+        { name: "trade.xyz account", equityUsd: xyz.crossMarginSummary.accountValue, maintenanceUsd: need[1], holdings: shared(all[1]) },
+      ];
+    return { pools, own: all.flat().filter((h) => h.margin === "own") };
   }
 }

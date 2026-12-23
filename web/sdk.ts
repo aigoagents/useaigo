@@ -66,6 +66,30 @@ export interface OrderCost {
   bookTime: string;
   assumptions: string;
 }
+/** The first thing that would be liquidated if every market moved this far, all by the same percentage. */
+export interface FirstToBreak { movePct: number; /** A shared purse, or one position with its own margin. */ breaks: string; positions: number }
+export interface AccountCheck {
+  equityUsd: number;
+  longUsd: number;
+  shortUsd: number;
+  netUsd: number;
+  /** All positions together, divided by the account's equity. */
+  totalLeverage: number | null;
+  /** Positive means the account pays. */
+  fundingPerDayUsd: number;
+  fundingDirection: "you pay" | "you receive" | "none";
+  positionCount: number;
+  /** Closest to liquidation while all other markets stand still. */
+  breaksFirst: { coin: string; side: "long" | "short"; liquidationPrice: number | null; movePct: number } | null;
+  /** null when no fall, or no rise, would liquidate anything. */
+  ifAllMarketsFall: FirstToBreak | null;
+  ifAllMarketsRise: FirstToBreak | null;
+  /** Money shared by several positions, which are liquidated together. */
+  pools: { name: string; positions: number; equityUsd: number; maintenanceUsd: number; spareUsd: number }[];
+  /** At most 50, closest to liquidation first. */
+  positions: { coin: string; side: "long" | "short"; valueUsd: number; shareOfAllPct: number; leverage: number; margin: "shared" | "own"; profitUsd: number; markPrice: number; liquidationPrice: number | null; moveToLiquidationPct: number | null }[];
+  assumptions: string;
+}
 /** aigo's signature under what it delivered, to whom and when. Check one at useaigo.com/proof. */
 export interface Receipt {
   format: string;
@@ -105,6 +129,8 @@ export interface Aigo {
   positionCheck(query: { coin: string; side: "long" | "short"; leverage: number; margin: number }): Promise<Paid<PositionCheck>>;
   /** $0.003. What a market order of this size would cost to fill right now. */
   orderCost(query: { coin: string; side: "buy" | "sell"; usd: number }): Promise<Paid<OrderCost>>;
+  /** $0.004. All open positions of a Hyperliquid account together, and what would be liquidated first. */
+  accountCheck(query: { address: string }): Promise<Paid<AccountCheck>>;
   /** $0.02 for 20 tickets. Later answers use them up, $0.001 each, and aigo cannot tell which wallet bought them. */
   buyTickets(): Promise<{ bought: number; left: number; transaction: string | undefined }>;
   /** Free. Tickets on this computer that are not used yet. */
@@ -141,6 +167,7 @@ export function createAigo(options: AigoOptions = {}): Aigo {
     analysis: (query) => buy("/v1/analysis", query),
     positionCheck: (query) => buy("/v1/tools/position-check", query),
     orderCost: (query) => buy("/v1/tools/order-cost", query),
+    accountCheck: (query) => buy("/v1/tools/account-check", query),
     buyTickets: () => buyer(true).buyTickets(),
     ticketsLeft: () => purseOf(limits).left(),
     async pay(url, { method, body, maxUsd } = {}) {

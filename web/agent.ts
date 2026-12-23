@@ -6,7 +6,7 @@ import path from "node:path";
 import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { createBuyer } from "../src/buyer.ts";
+import { createBuyer, purseOf } from "../src/buyer.ts";
 import { unitsToUsd } from "../src/budget.ts";
 import { asText, buyFrom, offerOf, purchasesFile, shopsOf, shopUrl, store, type Order } from "../src/shops.ts";
 import { sentUsdc } from "../src/funding.ts";
@@ -22,6 +22,7 @@ import { guardServer, newToken } from "./guard-server.ts";
 import { Guard } from "./guard.ts";
 import { chain, home, limits, readKey, run, seal, site, walletFile } from "./home.ts";
 import { serveMcp } from "./mcp.ts";
+import type { AccountCheck } from "./sdk.ts";
 import { fingerprintOf, keyFileFor, readRecordKey, Recorder, verifyRecord } from "./record.ts";
 
 const HELP = `aigo buyer agent. Buys perp market answers from ${site}
@@ -31,6 +32,7 @@ Pays in ${chain.currency} on ${chain.name}${chain.live ? ". This is real money" 
   ${run} wallet     make a wallet for this agent, or show its address
   ${run} run        pick a market, buy the answers, print a report
   ${run} run --coin ETH --side long --leverage 5 --margin 100
+  ${run} account <address>   check all open positions of a Hyperliquid account, $0.004
   ${run} tickets    buy 20 private tickets for $0.02. aigo cannot tell which wallet bought them
   ${run} allow <address>   approve another x402 shop, after showing its price and who is paid
   ${run} pay <address>     buy from an approved shop. Also: --max 0.05, --method POST, --body '{"q":"x"}', --body @file.json, --out file
@@ -178,6 +180,22 @@ async function pay(o: Order, max?: string, out?: string) {
   else if (words !== undefined) console.log(words.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, ""));
   else console.error(`Saved ${store(bought, l)}`);
 }
+/** Buys the check of a whole account and prints what matters. */
+async function account(address: string) {
+  const l = limits(), key = readKey();
+  if (!key && !purseOf(l).left()) throw new Error(`No wallet yet. Run: ${run} wallet`);
+  const { data: d, transaction } = await createBuyer(site, key, l, console.log, seal)(`/v1/tools/account-check?${new URLSearchParams({ address })}`) as { data: AccountCheck; transaction?: string };
+  if (transaction) console.log(`  ${chain.explorer}/tx/${transaction}`);
+  const usd = (n: number) => `$${Math.abs(n).toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
+  console.log(`${d.positionCount} open positions: ${usd(d.longUsd)} long, ${usd(d.shortUsd)} short, on ${usd(d.equityUsd)} of equity${d.totalLeverage === null ? "" : ` (${d.totalLeverage}x)`}`);
+  console.log(`Funding: ${d.fundingDirection}${d.fundingDirection === "none" ? "" : ` ${usd(d.fundingPerDayUsd)} a day`}`);
+  const b = d.breaksFirst;
+  console.log(b ? `Closest to liquidation: ${b.coin} ${b.side} at ${b.liquidationPrice}, a move of ${b.movePct}%` : "No position has a liquidation price right now.");
+  for (const [way, f] of [["fall", d.ifAllMarketsFall], ["rise", d.ifAllMarketsRise]] as const) console.log(f ? `If all markets ${way} ${Math.abs(f.movePct)}% together: ${f.breaks} is liquidated` : `If all markets ${way} together: nothing is liquidated`);
+  for (const p of d.positions.slice(0, 10)) console.log(`  ${p.coin} ${p.side} ${usd(p.valueUsd)}, ${p.leverage}x, ${p.margin} margin, ${p.moveToLiquidationPct === null ? "no liquidation price" : `${p.moveToLiquidationPct}% to liquidation`}`);
+  if (d.positionCount > 10) console.log(`  and ${d.positionCount - 10} more`);
+  console.log("These are estimates, not advice.");
+}
 function listShops() {
   const list = shopsOf(limits()).all();
   if (!list.length) console.log(`No shops yet. Approve one with: ${run} allow https://...`);
@@ -208,6 +226,9 @@ try {
     if (command === "allow") await allow(order(target, values));
     else if (command === "pay") await pay(order(target, values), values.max, values.out);
     else console.log(shopsOf(limits()).remove(target) ? `${target} is no longer approved.` : `${target} was not on the list.`);
+  } else if (command === "account") {
+    if (rest.length !== 1) throw new Error(`Name one account: ${run} account 0x...`);
+    await account(rest[0]!);
   } else if (rest.length) throw new Error(`Unknown: ${rest.join(" ")}. Run it with --help`);
   else if (command === "prices") await prices();
   else if (command === "wallet") wallet();

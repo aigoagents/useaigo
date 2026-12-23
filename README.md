@@ -29,6 +29,7 @@ On Windows, write `cmd /c npx` in place of `npx`. For other apps, the SDK and al
 | Market analysis: trend, volatility, who pays funding | $0.01 |
 | Position check: liquidation price, daily funding | $0.002 |
 | Order cost: what an order of your size costs to fill | $0.003 |
+| Account check: all open positions together, and what breaks first | $0.004 |
 
 ## Post-quantum sealed questions
 

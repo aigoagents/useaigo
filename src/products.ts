@@ -1,7 +1,8 @@
 import { z } from "zod";
+import { checkAccount, type Account } from "./account.ts";
 import { analyze, checkPosition, MIN_CANDLES, round } from "./analysis.ts";
 import { BOOK_STEPS, orderCost } from "./depth.ts";
-import type { Book, Candle, Market, MarketSource } from "./market.ts";
+import { UnsupportedAccount, type Book, type Candle, type Market, type MarketSource } from "./market.ts";
 
 export class RequestError extends Error {
   status: number;
@@ -9,7 +10,7 @@ export class RequestError extends Error {
 }
 
 export interface Product {
-  id: "data" | "analysis" | "tool" | "depth";
+  id: "data" | "analysis" | "tool" | "depth" | "account";
   name: string;
   path: string;
   priceUsd: string;
@@ -66,6 +67,10 @@ const DepthQuery = z.strictObject({
   usd: z.coerce.number().min(10).max(10_000_000).describe("Order value in USD, not the margin"),
 });
 
+const AccountQuery = z.strictObject({
+  address: z.string().regex(/^0x[0-9a-fA-F]{40}$/, "must be a wallet address, 0x and 40 characters").describe("The Hyperliquid account to check. Its positions are public"),
+});
+
 const sorters: Record<z.infer<typeof DataQuery>["sort"], (m: Market) => number> = {
   volume: (m) => m.volume24hUsd,
   openInterest: (m) => m.openInterestUsd,
@@ -96,6 +101,14 @@ const row = (m: Market) => ({
 const BTC: Market = { coin: "BTC", market: "crypto", markPrice: 45000, change24hPct: 0.9, fundingHourlyPct: 0.00125, fundingAnnualPct: 10.95, openInterestUsd: 2_100_000_000, volume24hUsd: 2_700_000_000, maxLeverage: 40 };
 const HOURS: Candle[] = Array.from({ length: 200 }, (_, i) => { const close = 45000 + 600 * Math.sin(i / 14); return { time: i, high: close + 90, low: close - 90, close }; });
 const BOOK: Book = { time: Date.UTC(2026, 11, 23, 12), bids: [{ price: 44999, size: 2 }, { price: 44990, size: 9 }], asks: [{ price: 45001, size: 1 }, { price: 45010, size: 9 }] };
+/** HLP Strategy A, a public vault of Hyperliquid itself. It always has positions, so the example works for anybody who tries it. */
+const VAULT = "0x010461c14e146ac35fe42271bdc1134ee31c703a";
+const HELD: Account = {
+  pools: [{ name: "main account", equityUsd: 1000, maintenanceUsd: 50, holdings: [
+    { coin: "BTC", side: "long", valueUsd: 4000, markPrice: 45000, leverage: 5, margin: "shared", marginUsd: 800, profitUsd: 120, liquidationPrice: 34177.22, fundingHourlyPct: 0.00125 },
+  ] }],
+  own: [{ coin: "ETH", side: "short", valueUsd: 500, markPrice: 1500, leverage: 10, margin: "own", marginUsd: 50, profitUsd: -4, liquidationPrice: 1629.63, fundingHourlyPct: 0.00125 }],
+};
 const answer = (p: Pick<Product, "id">, data: object) => ({ product: p.id, asOf: "2026-12-23T12:00:00.000Z", ...data, notice: "Market information only, not financial advice." });
 
 export const products: Product[] = [
@@ -175,6 +188,24 @@ export const products: Product[] = [
         if (cost) return async () => cost;
       }
       throw new RequestError(422, `The visible order book of ${m.coin} is too thin for $${q.usd}. Try a smaller order`);
+    },
+  },
+  {
+    id: "account",
+    name: "Account check",
+    path: "/v1/tools/account-check",
+    priceUsd: "0.004",
+    description: "aigo: every open perp position of one Hyperliquid account in one answer, crypto and stocks together: total and net exposure, leverage of the whole account, funding per day, which position is closest to liquidation, and how far all markets would have to fall or rise together before something is liquidated. Reads public data only and needs no key. Places no trades.",
+    tags: ["perps", "hyperliquid", "portfolio", "risk", "liquidation"],
+    sample: { input: { address: VAULT }, output: answer({ id: "account" }, checkAccount(HELD)) },
+    query: AccountQuery,
+    params: { address: "the Hyperliquid account, 0x and 40 characters" },
+    example: `/v1/tools/account-check?address=${VAULT}`,
+    async prepare(query, source) {
+      const { address } = parse(AccountQuery, query);
+      const account = await source.account(address.toLowerCase()).catch((e) => { throw e instanceof UnsupportedAccount ? new RequestError(422, e.message) : e; });
+      if (!account.own.length && account.pools.every((p) => !p.holdings.length)) throw new RequestError(422, "This account has no open perp positions on Hyperliquid or trade.xyz");
+      return async () => checkAccount(account);
     },
   },
 ];

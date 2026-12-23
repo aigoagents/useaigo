@@ -63,6 +63,9 @@ console.log(btc.trend, btc.fundingPaidBy, btc.paid.transaction);
 
 const check = await aigo.positionCheck({ coin: "NVDA", side: "long", leverage: 3, margin: 50 });
 console.log(check.liquidationPrice);
+
+const mine = await aigo.accountCheck({ address: "0x..." }); // your Hyperliquid account
+console.log(mine.breaksFirst, mine.ifAllMarketsFall);
 ```
 
 | Call | Price |
@@ -72,6 +75,7 @@ console.log(check.liquidationPrice);
 | `analysis({ coin })` | $0.01 |
 | `positionCheck({ coin, side, leverage, margin })` | $0.002 |
 | `orderCost({ coin, side, usd })` | $0.003 |
+| `accountCheck({ address })` | $0.004 |
 | `buyTickets()` | $0.02 for 20 |
 | `pay(url, { method, body, maxUsd })` | set by the shop |
 | `shops()` | free |

@@ -1,6 +1,6 @@
 ---
 name: aigo
-description: Live perp market data, trend analysis and position checks for crypto and stocks on Hyperliquid, bought per answer from useaigo.com in USDC on Base. Use when the user asks about perp prices, funding, open interest, trend or volatility of a market, or wants the liquidation price, funding cost or fill cost (slippage) of a position or order before sending it. Also covers aigo Guard, which lets an AI ask for trades inside the owner's rules.
+description: Live perp market data, trend analysis and position checks for crypto and stocks on Hyperliquid, bought per answer from useaigo.com in USDC on Base. Use when the user asks about perp prices, funding, open interest, trend or volatility of a market, or wants the liquidation price, funding cost or fill cost (slippage) of a position or order before sending it, or the total risk of all open positions in a Hyperliquid account. Also covers aigo Guard, which lets an AI ask for trades inside the owner's rules.
 ---
 
 # aigo
@@ -13,6 +13,7 @@ Answers cost real money, a cent or less each, paid from a small wallet on the us
 | One market: trend, volatility, who pays funding | `aigo_market_analysis` | $0.01 |
 | A planned position: liquidation price, daily funding | `aigo_position_check` | $0.002 |
 | A planned order: what it really costs to fill, from the order book | `aigo_order_cost` | $0.003 |
+| A whole Hyperliquid account: total risk, what is liquidated first | `aigo_account_check` | $0.004 |
 | 20 private tickets that pay for later answers | `aigo_buy_tickets` | $0.02 |
 | Wallet address, tickets left, spent today, limits | `aigo_budget` | free |
 | Which other shops are approved, and what a page there costs | `aigo_shops` | free |
@@ -34,6 +35,7 @@ Without MCP, `npx useaigo prices` shows the prices for free, and `npx useaigo ru
 - Reuse an answer you already bought in this conversation if it is a few minutes old. Each answer has an `asOf` time.
 - A plain name means crypto when both exist: `STX` is Stacks, `xyz:STX` is Seagate stock.
 - Quote the numbers as given, with their time. They are estimates and information, not advice. Do not tell the user to buy or sell.
+- `aigo_account_check` needs an address the user gave you. Do not look up other people's accounts on your own.
 - A mistake in the request, such as an unknown market, costs nothing. Fix it and ask again.
 
 ## Other shops
