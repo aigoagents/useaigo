@@ -1,8 +1,8 @@
 # aigo
 
-**Your agents see the market. You set the limits.**
+**Your agents see the market and pay their own way.** Perp data over x402 on Base, with post-quantum sealed questions and private ticket payments.
 
-aigo sells perp market answers to AI agents, a cent or less each, paid per request in USDC on Base with [x402](https://www.x402.org). No account and no API key. It covers crypto and stocks on Hyperliquid.
+aigo sells perp market answers to AI agents, a cent or less each, paid per request in USDC on Base with [x402](https://www.x402.org). No account and no API key. It covers crypto and stocks on Hyperliquid. The agent keeps to limits you set.
 
 This repository holds everything that runs on **your** computer: the buyer agent, the SDK, the MCP server, the Claude skill and aigo Guard. It touches your wallet, so you should be able to read it. The code of the website and its server is not here.
 
@@ -29,6 +29,37 @@ On Windows, write `cmd /c npx` in place of `npx`. For other apps, the SDK and al
 | Market analysis: trend, volatility, who pays funding | $0.01 |
 | Position check: liquidation price, daily funding | $0.002 |
 | Order cost: what an order of your size costs to fill | $0.003 |
+
+## Post-quantum sealed questions
+
+Every question is closed on your computer before it leaves, without any setting. The payment service sees which kind of answer you bought, not the market or the numbers you asked about.
+
+| Part | Method | Code |
+|---|---|---|
+| Sealing key | X-Wing: ML-KEM-768 with X25519 | `src/seal.ts` |
+| Question and answer | AES-256-GCM, with keys from HKDF-SHA256 | `src/seal.ts` |
+| Signature on each answer | ML-DSA-65 | `src/seal.ts` |
+
+The agent checks the signature before it trusts an answer. If sealing fails, it stops and never sends the question open.
+
+## Private x402 payments
+
+An x402 payment shows the wallet that made it. Tickets break that link:
+
+```sh
+npx useaigo tickets   # 20 tickets for $0.02, paid once over x402
+```
+
+After that, answers are paid with tickets and no wallet is involved. aigo signs the tickets blind (VOPRF with ristretto255, RFC 9497), so it cannot tell who bought the ones it gets back. Set `AIGO_TICKETS_ONLY=1` and the agent never falls back to the wallet.
+
+## What this does not hide
+
+- Buying the pack is a normal payment on Base, and everyone can see it. Base's own signatures are not post-quantum.
+- aigo reads your question, because it has to answer it, and its host sees your IP address.
+- Tickets hide you among the people who bought them. While few do, that is little cover.
+- Sealing and tickets work only at aigo. Other x402 shops see your wallet and your request.
+
+You can see what each side learns at [useaigo.com/sealed](https://useaigo.com/sealed).
 
 ## What to read first
 
