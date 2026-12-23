@@ -1,0 +1,94 @@
+// An agent's card: a name, the wallet it pays from and a post-quantum key, each vouching for the other. Runs in Node and in a browser.
+import { ml_dsa65 as dsa } from "@noble/post-quantum/ml-dsa.js";
+import { recoverMessageAddress, type LocalAccount } from "viem";
+import { b64, fingerprint, hex, unb64 } from "./seal.ts";
+
+export interface AgentCard {
+  type: "aigo agent card v1";
+  name: string;
+  wallet: string;
+  algorithm: "ML-DSA-65";
+  key: string;
+  issuedAt: string;
+  /** The wallet says: this key is mine. */
+  walletSignature: string;
+  /** The key says: this wallet is mine. */
+  keySignature: string;
+}
+/** Shows that whoever answers holds the card's key right now. */
+export interface CardAnswer { type: "aigo card answer v1"; card: AgentCard; challenge: string; at: string; signature: string }
+export interface CardKey { publicKey: Uint8Array; secretKey: Uint8Array }
+/** Only what the signatures cover. The name is the agent's own choice, so nobody has checked it. */
+export interface CheckedCard { name: string; wallet: string; fingerprint: string; issuedAt: string }
+
+const utf8 = (s: string) => new TextEncoder().encode(s);
+// A signature made for one use can never pass as the other, or as a line of Guard's record.
+const CARD = { context: utf8("aigo agent card v1") }, ANSWER = { context: utf8("aigo card answer v1") };
+export const cardKeyFrom = (seed: Uint8Array): CardKey => dsa.keygen(seed);
+
+/** 1 to 40 letters, digits, spaces and . _ - so a name cannot hide other text or look like something else on a screen. */
+export const NAME = /^[A-Za-z0-9](?:[A-Za-z0-9 ._-]{0,38}[A-Za-z0-9])?$/;
+const HOST = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\d{1,5})?$/;
+const words = (c: { name: string; wallet: string; print: string; issuedAt: string }) =>
+  `aigo agent card v1\n\nThis wallet and this post-quantum key belong to the same agent.\nSigning this moves no money.\n\nName: ${c.name}\nWallet: ${c.wallet}\nKey: ML-DSA-65 ${c.print}\nIssued: ${c.issuedAt}`;
+const moment = (s: unknown): s is string => typeof s === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(s) && !Number.isNaN(Date.parse(s));
+
+export async function makeCard(name: string, wallet: LocalAccount, key: CardKey, now = new Date()): Promise<AgentCard> {
+  if (!NAME.test(name)) throw new Error("A name has 1 to 40 letters, digits, spaces, dots, dashes or underscores");
+  const publicKey = b64(key.publicKey), issuedAt = now.toISOString(), address = wallet.address.toLowerCase();
+  const text = words({ name, wallet: address, print: await fingerprint(publicKey), issuedAt });
+  return { type: "aigo agent card v1", name, wallet: address, algorithm: "ML-DSA-65", key: publicKey, issuedAt, walletSignature: await wallet.signMessage({ message: text }), keySignature: b64(dsa.sign(utf8(text), key.secretKey, CARD)) };
+}
+
+/**
+ * Checks both signatures and throws in plain words when something is off. `expected` is the fingerprint you kept from the last time.
+ * Without it, someone who can break today's wallet signatures could make a new card for the same wallet with a key of their own.
+ */
+export async function checkCard(value: unknown, expected?: string): Promise<CheckedCard> {
+  const c = value as Partial<AgentCard> | null;
+  if (!c || typeof c !== "object" || c.type !== "aigo agent card v1" || c.algorithm !== "ML-DSA-65") throw new Error("This is not an agent card");
+  if (typeof c.name !== "string" || !NAME.test(c.name) || typeof c.wallet !== "string" || !/^0x[0-9a-f]{40}$/.test(c.wallet) || !moment(c.issuedAt)) throw new Error("The card has a part that is not readable");
+  let key: Uint8Array, print: string;
+  try { key = unb64(c.key, 1952); print = await fingerprint(c.key!); } catch { throw new Error("The card's key is not readable"); }
+  if (expected !== undefined && print !== expected.trim().toLowerCase()) throw new Error("This card has a different key than the one you expected");
+  const text = words({ name: c.name, wallet: c.wallet, print, issuedAt: c.issuedAt });
+  let own = false;
+  try { own = dsa.verify(unb64(c.keySignature, 3309), utf8(text), key, CARD); } catch { /* stays false */ }
+  if (!own) throw new Error("The post-quantum key did not sign this card");
+  const signer = await recoverMessageAddress({ message: text, signature: c.walletSignature as `0x${string}` }).catch(() => "");
+  if (signer.toLowerCase() !== c.wallet) throw new Error("The wallet on this card did not sign it");
+  return { name: c.name, wallet: c.wallet, fingerprint: print, issuedAt: c.issuedAt };
+}
+
+/* ---------- is it really this agent, now? ---------- */
+
+/** What a shop or another agent hands out. It names who asks, so an answer for one place is worth nothing at another. */
+export function newChallenge(host: string): string {
+  const h = host.toLowerCase();
+  if (!HOST.test(h)) throw new Error("Name the place that asks, such as shop.example.com");
+  return `${h}/${hex(crypto.getRandomValues(new Uint8Array(32)))}`;
+}
+export function askerOf(challenge: string): string {
+  const [host = "", random = "", ...rest] = challenge.split("/");
+  if (rest.length || !HOST.test(host) || !/^[0-9a-f]{64}$/.test(random)) throw new Error("That is not a challenge. It looks like shop.example.com/64 characters");
+  return host;
+}
+const answerText = (print: string, challenge: string, at: string) => utf8(JSON.stringify({ card: print, challenge, at }));
+export async function answerChallenge(challenge: string, card: AgentCard, key: CardKey, now = new Date()): Promise<CardAnswer> {
+  askerOf(challenge);
+  const at = now.toISOString();
+  return { type: "aigo card answer v1", card, challenge, at, signature: b64(dsa.sign(answerText(await fingerprint(card.key), challenge, at), key.secretKey, ANSWER)) };
+}
+/** `challenge` is the one you handed out yourself. Accept each only once: five minutes is how long an answer stays good. */
+export async function checkAnswer(value: unknown, challenge: string, o: { expected?: string | undefined; now?: number; maxAgeMs?: number } = {}): Promise<CheckedCard & { answeredAt: string }> {
+  const a = value as Partial<CardAnswer> | null;
+  if (!a || typeof a !== "object" || a.type !== "aigo card answer v1" || !moment(a.at)) throw new Error("This is not an answer from an agent card");
+  if (a.challenge !== challenge) throw new Error("This answers a different challenge");
+  const age = (o.now ?? Date.now()) - Date.parse(a.at);
+  if (age > (o.maxAgeMs ?? 300_000) || age < -60_000) throw new Error("This answer is too old, or a clock is wrong");
+  const card = await checkCard(a.card, o.expected);
+  let ok = false;
+  try { ok = dsa.verify(unb64(a.signature, 3309), answerText(card.fingerprint, challenge, a.at), unb64(a.card!.key, 1952), ANSWER); } catch { /* stays false */ }
+  if (!ok) throw new Error("The answer is not signed by the key on the card");
+  return { ...card, answeredAt: a.at };
+}

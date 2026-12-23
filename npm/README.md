@@ -100,6 +100,26 @@ npx useaigo tickets   # 20 tickets for $0.02
 
 Tickets pay for later answers without a wallet, and aigo cannot tell which wallet bought them. They hide you among other buyers, not from everyone: wait between buying and using, and remember that network addresses still show. The post-quantum library has had no outside audit yet. See [useaigo.com/sealed](https://useaigo.com/sealed).
 
+## Agent card
+
+A name, the wallet and an ML-DSA-65 key that vouch for each other. Free, and nothing is sent anywhere.
+
+```
+npx useaigo card --name "My agent"
+npx useaigo card check card.json
+```
+
+In your own shop, to know who is asking:
+
+```js
+import { newChallenge, checkAnswer } from "useaigo";
+
+const challenge = newChallenge("shop.example.com");   // keep it, accept it once
+const agent = await checkAnswer(answer, challenge);   // throws when anything is wrong
+```
+
+The agent answers with `npx useaigo card answer <challenge> --to shop.example.com`. A name is the agent's own choice, and a card ties it to the wallet and its payments. [How it works](https://useaigo.com/docs#agent-card)
+
 ## Other x402 shops
 
 The same wallet can buy from other sellers that take x402 version 2 and USDC on Base, inside the same limits.

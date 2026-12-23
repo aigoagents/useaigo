@@ -24,6 +24,8 @@ import { Guard } from "./guard.ts";
 import { chain, home, limits, readKey, run, seal, site, walletFile } from "./home.ts";
 import { serveMcp } from "./mcp.ts";
 import type { AccountCheck, SellerCheck } from "./sdk.ts";
+import { askerOf, checkAnswer, checkCard, newChallenge } from "../src/card.ts";
+import { answerAs, cardFile, issueCard, savedCard } from "./card-file.ts";
 import { fingerprintOf, keyFileFor, readRecordKey, Recorder, verifyRecord } from "./record.ts";
 
 const HELP = `aigo buyer agent. Buys perp market answers from ${site}
@@ -40,6 +42,13 @@ Pays in ${chain.currency} on ${chain.name}${chain.live ? ". This is real money" 
   ${run} pay <address>     buy from an approved shop. Also: --max 0.05, --method POST, --body '{"q":"x"}', --body @file.json, --out file
   ${run} shops      list the approved shops and the last purchases
   ${run} block <shop>      take an approval back
+
+Who is this agent? A card ties a name, the wallet and a post-quantum key together. Free, and nothing is sent anywhere.
+
+  ${run} card --name "My agent"   make this agent's card. Without --name it shows the card
+  ${run} card check card.json     check a card, or an answer with --challenge. Add --key <fingerprint> to insist on one agent
+  ${run} card ask shop.example.com             make a challenge as that shop, for an agent to answer
+  ${run} card answer <challenge> --to shop.example.com   prove that you hold the card's key now
 
   ${run} mcp        for AI apps: lets Claude and others buy through this agent
   ${run} skill      save a guide to aigo in Claude's skills folder
@@ -235,6 +244,37 @@ function listShops() {
   for (const p of lines.map((x) => JSON.parse(x) as { at: string; usd: string; url: string; outcome: string })) console.log(`  ${p.at.slice(0, 16).replace("T", " ")}  ${p.usd}  ${new URL(p.url).host}  ${p.outcome}`);
 }
 
+async function card(rest: string[], v: { name?: string | undefined; key?: string | undefined; challenge?: string | undefined; to?: string | undefined; out?: string | undefined }) {
+  const [what, target, ...more] = rest;
+  if (more.length) throw new Error(`Unknown: ${more.join(" ")}. Run it with --help`);
+  if (what === undefined) {
+    const fresh = v.name !== undefined, own = fresh ? await issueCard(v.name!.trim()) : savedCard();
+    if (!own) throw new Error(`No card yet. Make one: ${run} card --name "My agent"`);
+    const c = await checkCard(own);
+    console.log(`${fresh ? "Card signed by the wallet and by the agent's own post-quantum key.\n\n" : ""}Name:        ${c.name}\nWallet:      ${c.wallet}\nFingerprint: ${c.fingerprint}\nIssued:      ${c.issuedAt}\nFile:        ${cardFile}`);
+    const wallet = readKey();
+    if (wallet && privateKeyToAccount(wallet).address.toLowerCase() !== c.wallet) console.log("This agent now pays from another wallet. Make the card again to name the new one.");
+    if (fresh) console.log(`\nGive that file to anyone who should know this agent. It ties the name to the wallet and its payments for good, so share it only if that is fine.\nKeep agent-key.json next to it private, and keep a copy: a lost key means a new fingerprint.`);
+  } else if (what === "ask") {
+    if (!target) throw new Error(`Name the place that asks: ${run} card ask shop.example.com`);
+    console.log(newChallenge(target));
+  } else if (what === "answer") {
+    if (!target) throw new Error(`Paste the challenge: ${run} card answer shop.example.com/... --to shop.example.com`);
+    if (!v.to) throw new Error(`This challenge says it comes from ${askerOf(target)}. If that is where you are, add: --to ${askerOf(target)}`);
+    const text = JSON.stringify(await answerAs(target, v.to));
+    if (v.out) { writeFileSync(v.out, `${text}\n`, { flag: "wx" }); console.error(`Saved ${v.out}. It is good for five minutes`); } else console.log(text);
+  } else if (what === "check") {
+    if (!target) throw new Error(`Name the file: ${run} card check card.json`);
+    let value: unknown;
+    try { value = JSON.parse(readFileSync(target, "utf8")); } catch { throw new Error(`${target} is missing or not readable`); }
+    if (v.challenge === undefined && (value as { type?: string } | null)?.type === "aigo card answer v1") throw new Error("This is an answer. Name the challenge you handed out with --challenge");
+    const c = v.challenge === undefined ? await checkCard(value, v.key) : await checkAnswer(value, v.challenge, { expected: v.key });
+    console.log(`Name:        ${c.name}, chosen by the agent itself\nWallet:      ${c.wallet}\nFingerprint: ${c.fingerprint}\nIssued:      ${c.issuedAt}\n`);
+    console.log(v.challenge === undefined ? "Both signatures are good: the wallet and the key vouch for each other. Anyone can hold a copy of a card. To know that you are talking to this agent, give it a challenge." : "Good: whoever answered holds this card's key right now.");
+    if (!v.key) console.log("Keep the fingerprint. Next time, --key makes sure that it is still the same agent.");
+  } else throw new Error(`Unknown: card ${what}. Run it with --help`);
+}
+
 function skill(to = path.join(homedir(), ".claude", "skills"), force = false) {
   const file = path.join(path.resolve(to), "aigo", "SKILL.md");
   let old: string | undefined;
@@ -246,7 +286,7 @@ function skill(to = path.join(homedir(), ".claude", "skills"), force = false) {
 }
 
 try {
-  const { values, positionals } = parseArgs({ allowPositionals: true, options: { ...TOUR_OPTIONS, to: { type: "string" }, method: { type: "string" }, body: { type: "string" }, max: { type: "string" }, out: { type: "string" }, force: { type: "boolean" }, file: { type: "string" }, key: { type: "string" }, help: { type: "boolean", short: "h" } } });
+  const { values, positionals } = parseArgs({ allowPositionals: true, options: { ...TOUR_OPTIONS, to: { type: "string" }, method: { type: "string" }, body: { type: "string" }, max: { type: "string" }, out: { type: "string" }, force: { type: "boolean" }, file: { type: "string" }, key: { type: "string" }, name: { type: "string" }, challenge: { type: "string" }, help: { type: "boolean", short: "h" } } });
   const [command, ...rest] = positionals;
   if (values.help || !command) console.log(HELP);
   else if (command === "allow" || command === "pay" || command === "check" || command === "block") {
@@ -259,7 +299,8 @@ try {
   } else if (command === "account") {
     if (rest.length !== 1) throw new Error(`Name one account: ${run} account 0x...`);
     await account(rest[0]!);
-  } else if (rest.length) throw new Error(`Unknown: ${rest.join(" ")}. Run it with --help`);
+  } else if (command === "card") await card(rest, values);
+  else if (rest.length) throw new Error(`Unknown: ${rest.join(" ")}. Run it with --help`);
   else if (command === "prices") await prices();
   else if (command === "wallet") wallet();
   else if (command === "shops") listShops();

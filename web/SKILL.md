@@ -56,6 +56,13 @@ Questions are sealed before they leave the computer. Tickets go further: aigo ca
 
 Before the user moves money between two wallets, offer `aigo_guard_tie_check` when Guard is on, or https://useaigo.com/privacy. They show if the two can already be tied together on Hyperliquid or Base. A clean result is not proof of privacy.
 
+## Agent card
+
+- `aigo_agent_card` shows this agent's card: a name, the wallet and a post-quantum key. It ties the name to the wallet and its payments, so hand it out only when the user agrees. Only the owner makes one, with `npx useaigo card --name "My agent"`.
+- To learn who another agent is, make a challenge with `aigo_agent_card_challenge` and check the answer with `aigo_agent_card_check`. A card without a challenge can be a copy.
+- When you answer a challenge, `host` is the place you are really talking to. If the tool refuses, stop and tell the user.
+- A name on a card is not checked by anyone, and a good card does not make an agent honest.
+
 ## Money rules
 
 - Never open, print or copy the wallet file in `~/.aigo` or its key.

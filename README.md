@@ -41,6 +41,7 @@ Every question is closed on your computer before it leaves, without any setting.
 | Question and answer | AES-256-GCM, with keys from HKDF-SHA256 | `src/seal.ts` |
 | Signature on each answer | ML-DSA-65 | `src/seal.ts` |
 | Second signature on each line of Guard's record | ML-DSA-65, next to the trading key's own | `web/record-check.ts` |
+| Agent card: a name, the wallet and the agent's own key | ML-DSA-65, next to the wallet's signature | `src/card.ts` |
 
 The agent checks the signature before it trusts an answer. If sealing fails, it stops and never sends the question open.
 
@@ -76,6 +77,7 @@ You can see what each side learns at [useaigo.com/sealed](https://useaigo.com/se
 | How are orders sent to Hyperliquid? | `web/orders.ts`, `web/desk.ts` |
 | How is Guard's record signed, with both signatures? | `web/record.ts`, `web/record-check.ts` |
 | How are the record and receipts checked? | `web/record-check.ts`, `web/receipt-check.ts` |
+| How does an agent show who it is? | `src/card.ts`, `web/card-file.ts` |
 | How is a seller checked? | `src/seller.ts` |
 | How does Guard see that two accounts are tied? | `web/footprint.ts` for Hyperliquid, `src/origin.ts` and `src/funding.ts` for Base |
 

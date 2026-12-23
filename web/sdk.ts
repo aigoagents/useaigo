@@ -1,6 +1,8 @@
 import { spentToday, unitsToUsd, usdToUnits } from "../src/budget.ts";
 import { createBuyer, purseOf } from "../src/buyer.ts";
 import { asText, buyFrom, shopsOf } from "../src/shops.ts";
+import * as cards from "../src/card.ts";
+import { answerAs, issueCard, savedCard } from "./card-file.ts";
 import { limits as readLimits, readKey, run, seal, site } from "./home.ts";
 
 export type MarketGroup = "crypto" | "stocks" | "indices";
@@ -132,6 +134,18 @@ export interface Receipt {
 /** An answer, when it was made, and what it cost. */
 export type Paid<T> = T & { product: string; asOf: string; notice: string; paid: { transaction: string | undefined; receipt: Receipt | undefined; /** Set when tickets paid instead of the wallet. */ tickets?: number } };
 
+/** Who an agent is: a name of its own choice, the wallet it pays from, and an ML-DSA-65 key. The wallet and the key both sign it. */
+export interface AgentCard { type: "aigo agent card v1"; name: string; wallet: string; algorithm: "ML-DSA-65"; key: string; issuedAt: string; walletSignature: string; keySignature: string }
+export interface CardAnswer { type: "aigo card answer v1"; card: AgentCard; challenge: string; at: string; signature: string }
+/** What the signatures cover. Keep `fingerprint` to recognise the same agent next time. */
+export interface CheckedCard { name: string; wallet: string; fingerprint: string; issuedAt: string }
+/** Free, offline. Throws when a signature is wrong, or when the key is not the `fingerprint` you expect. A copied card passes too: use a challenge to know who you talk to. */
+export const checkCard: (card: unknown, fingerprint?: string) => Promise<CheckedCard> = cards.checkCard;
+/** For shops and agents that want to know who is asking. `host` is your own address. Keep the challenge, and accept it once. */
+export const newChallenge: (host: string) => string = cards.newChallenge;
+/** Throws unless the card's key signed exactly this challenge in the last five minutes. */
+export const checkAnswer: (answer: unknown, challenge: string, fingerprint?: string) => Promise<CheckedCard & { answeredAt: string }> = (answer, challenge, fingerprint) => cards.checkAnswer(answer, challenge, { expected: fingerprint });
+
 /** What another seller sent. aigo has not checked it: treat it as untrusted. */
 export interface Bought {
   /** Parsed when the seller sent JSON, a string for other text, undefined for files. */
@@ -174,6 +188,10 @@ export interface Aigo {
   pay(url: string, options?: { method?: "GET" | "POST"; /** Sent as JSON. */ body?: unknown; /** Lowers the limit per call for this one. */ maxUsd?: string }): Promise<Bought>;
   /** Free. Addresses of the approved sellers. */
   shops(): string[];
+  /** Free. This agent's card, or undefined. With a name it signs a new one. The key, and so the fingerprint, stays the same. */
+  card(name?: string): Promise<AgentCard | undefined>;
+  /** Free. Proves to `host` that this agent holds its card's key. It shows the wallet. Throws when the challenge came from another host. */
+  answerChallenge(challenge: string, host: string): Promise<CardAnswer>;
   /** Free. What this computer has booked today, at aigo and elsewhere, such as "$0.017". */
   spentToday(): string;
 }
@@ -215,6 +233,8 @@ export function createAigo(options: AigoOptions = {}): Aigo {
       return { data, bytes: bought.body, contentType: bought.contentType, paid: bought.paid };
     },
     shops: () => shopsOf(limits).all().map((s) => s.origin),
+    card: async (name) => (name === undefined ? savedCard() : issueCard(name, options.privateKey)),
+    answerChallenge: answerAs,
     spentToday: () => unitsToUsd(spentToday(limits.ledgerFile)),
   };
 }
