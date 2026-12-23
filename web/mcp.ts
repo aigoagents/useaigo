@@ -14,7 +14,7 @@ const TOOLS = { data: "aigo_market_data", analysis: "aigo_market_analysis", tool
 
 /** Lets an AI app such as Claude buy from aigo. Speaks MCP on stdin and stdout, so nothing else may print to stdout. */
 export async function serveMcp(site: string, readKey: () => `0x${string}` | undefined, limits: Limits, doorFile: string, run: string, seal: BuyerOptions = {}) {
-  const server = new McpServer({ name: "aigo", version: "0.3.0" });
+  const server = new McpServer({ name: "aigo", version: "0.4.0" });
   const text = (value: unknown) => ({ content: [{ type: "text" as const, text: typeof value === "string" ? value : JSON.stringify(value) }] });
 
   for (const p of products) {

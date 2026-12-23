@@ -22,7 +22,7 @@ import { guardServer, newToken } from "./guard-server.ts";
 import { Guard } from "./guard.ts";
 import { chain, home, limits, readKey, run, seal, site, walletFile } from "./home.ts";
 import { serveMcp } from "./mcp.ts";
-import { Recorder, verifyRecord } from "./record.ts";
+import { fingerprintOf, keyFileFor, readRecordKey, Recorder, verifyRecord } from "./record.ts";
 
 const HELP = `aigo buyer agent. Buys perp market answers from ${site}
 Pays in ${chain.currency} on ${chain.name}${chain.live ? ". This is real money" : ""}.
@@ -43,7 +43,7 @@ Pays in ${chain.currency} on ${chain.name}${chain.live ? ". This is real money" 
 aigo Guard: let an AI trade on Hyperliquid inside your rules. Real money, invited wallets only.
 
   ${run} guard      open Guard on this computer
-  ${run} verify     check the signed record of every decision`;
+  ${run} verify     check the signed record of every decision. Someone else's: --file record.jsonl --key <fingerprint they gave you>`;
 
 async function prices() {
   const res = await fetch(new URL("/v1/catalog", site), { signal: AbortSignal.timeout(20_000) });
@@ -63,9 +63,10 @@ async function guard() {
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const port = Number(process.env.AIGO_GUARD_PORT || 4777);
   const tokens = { owner: newToken(), agent: newToken() };
+  const record = new Recorder(recordFile);
   const g = new Guard({
     transport: new HttpTransport({ timeout: 10_000 }),
-    record: new Recorder(recordFile),
+    record,
     invited: async (owner) => {
       const res = await fetch(new URL(`/api/trade/access?address=${owner}`, site), { signal: AbortSignal.timeout(20_000) });
       if (!res.ok) throw new Error("aigo could not check this wallet. Try again in a moment.");
@@ -92,7 +93,10 @@ async function guard() {
   http://127.0.0.1:${port}/#${tokens.owner}
 
 The link is for you only. Never give it to an AI.
-Close this window or press Ctrl+C to stop. The trading key is then gone, and stop losses stay on the exchange.`);
+Close this window or press Ctrl+C to stop. The trading key is then gone, and stop losses stay on the exchange.
+
+Your record key's fingerprint, for anyone who wants to check your record:
+  ${await record.fingerprint()}`);
   let leaving = false;
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => {
     if (leaving) return;
@@ -101,12 +105,23 @@ Close this window or press Ctrl+C to stop. The trading key is then gone, and sto
     void g.off().catch(() => {}).finally(() => process.exit(0));
   });
 }
-async function verify() {
-  const r = await verifyRecord(recordFile);
+async function verify(file?: string, expected?: string) {
+  const print = expected?.trim().toLowerCase();
+  if (print !== undefined && !/^[0-9a-f]{64}$/.test(print)) throw new Error("A record key fingerprint has 64 characters, 0 to 9 and a to f");
+  if (file !== undefined && !existsSync(file)) throw new Error(`There is no file ${file}`);
+  const r = await verifyRecord(file ?? recordFile, print);
   if (r.problem) throw new Error(`The record cannot be trusted. ${r.problem}. Everything before it checks out`);
   if (!r.entries) { console.log("There is no record yet."); return; }
   console.log(`${r.entries} lines in ${r.sessions.length} sessions, all signed and unchanged.`);
   for (const s of r.sessions) console.log(`  ${s.at}  key ${s.key} approved by ${s.owner}`);
+  const keys = [...new Set(r.sessions.flatMap((s) => s.recordKey ?? []))];
+  if (r.quantum < r.entries) console.log(`${r.quantum} of ${r.entries} lines also carry a post-quantum signature. The rest were written by a version before 0.4.`);
+  else console.log("Every line also carries a post-quantum signature.");
+  if (!keys.length) return;
+  if (print) { console.log("The record key is the one you named."); return; }
+  const own = file === undefined ? readRecordKey(keyFileFor(recordFile)) : undefined, mine = own && await fingerprintOf(own);
+  for (const k of keys) console.log(`Record key ${k}${mine === k ? ", the one on this computer" : ""}`);
+  if (file === undefined ? keys.some((k) => k !== mine) : true) console.log(file === undefined ? "A key that is not on this computer signed part of this record. That is fine only if you replaced your key file." : "Compare it with the fingerprint the owner gave you, or name it with --key.");
 }
 
 function wallet() {
@@ -184,7 +199,7 @@ function skill(to = path.join(homedir(), ".claude", "skills"), force = false) {
 }
 
 try {
-  const { values, positionals } = parseArgs({ allowPositionals: true, options: { ...TOUR_OPTIONS, to: { type: "string" }, method: { type: "string" }, body: { type: "string" }, max: { type: "string" }, out: { type: "string" }, force: { type: "boolean" }, help: { type: "boolean", short: "h" } } });
+  const { values, positionals } = parseArgs({ allowPositionals: true, options: { ...TOUR_OPTIONS, to: { type: "string" }, method: { type: "string" }, body: { type: "string" }, max: { type: "string" }, out: { type: "string" }, force: { type: "boolean" }, file: { type: "string" }, key: { type: "string" }, help: { type: "boolean", short: "h" } } });
   const [command, ...rest] = positionals;
   if (values.help || !command) console.log(HELP);
   else if (command === "allow" || command === "pay" || command === "block") {
@@ -215,7 +230,7 @@ try {
   } else if (command === "skill") {
     skill(values.to, values.force);
   } else if (command === "verify") {
-    await verify();
+    await verify(values.file, values.key);
   } else throw new Error(`Unknown command "${command}". Run it with --help`);
 } catch (e) {
   console.error(e instanceof Error ? e.message : e);

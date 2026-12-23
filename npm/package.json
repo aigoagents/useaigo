@@ -1,6 +1,6 @@
 {
   "name": "useaigo",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Perp market data, analysis and position checks for AI agents, crypto and stocks. SDK, MCP server and Claude skill. Pay per answer in USDC on Base with x402, at aigo and at other shops you approve.",
   "keywords": [
     "aigo",

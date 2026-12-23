@@ -9,11 +9,11 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { CAREFUL, countDay, type Rules } from "../web/guard-rules.ts";
 import { guardServer } from "../web/guard-server.ts";
 import { Guard } from "../web/guard.ts";
-import { Recorder, verifyRecord } from "../web/record.ts";
+import { fingerprintOf, keyFileFor, readRecordKey, Recorder, verifyRecord } from "../web/record.ts";
 import { TRADE_FEE } from "../src/perp.ts";
 import { approveFee } from "../web/desk.ts";
 import { DemoDesk, trick } from "../web/demo.ts";
-import { checkRecord } from "../web/record-check.ts";
+import { checkRecord, FIRST, QuantumSession, recordKeyFrom, signLine, type Entry } from "../web/record-check.ts";
 import type { Perp } from "../web/orders.ts";
 import { connection, footprint, type PublicView } from "../web/footprint.ts";
 import { pretendExchange } from "./exchange.ts";
@@ -230,10 +230,92 @@ describe("guard: the record", () => {
     assert.match(await check([rows[1]!, rows[0]!]), /missing/);
     // Someone who rewrites a line and its hash still lacks the session's key.
     const { createHash } = await import("node:crypto");
-    const { hash: _h, sig, ...body } = JSON.parse(rows[1]!); body.data.why = "fake";
-    assert.match(await check([rows[0]!, JSON.stringify({ ...body, hash: createHash("sha256").update(JSON.stringify(body)).digest("hex"), sig })]), /signature/);
+    const { hash: _h, sig, pqSig, ...body } = JSON.parse(rows[1]!); body.data.why = "fake";
+    assert.match(await check([rows[0]!, JSON.stringify({ ...body, hash: createHash("sha256").update(JSON.stringify(body)).digest("hex"), sig, pqSig })]), /signature/);
     writeFileSync(path.join(dir, "cut.jsonl"), text.slice(0, -30));
     assert.throws(() => new Recorder(path.join(dir, "cut.jsonl")), /damaged/);
+  });
+
+  // The attacker here has what a quantum computer would give: the owner's wallet key and every session's trading key.
+  // They can sign anything today's signatures cover, and still lack both post-quantum keys.
+  test("stays trustworthy when every wallet signature can be forged", async () => {
+    const s = await ready();
+    await s.guard.propose(ask()); await s.guard.off();
+    const text = readFileSync(s.file, "utf8"), real = text.trim().split("\n").map((l) => JSON.parse(l) as Entry);
+    const print = await fingerprintOf(readRecordKey(keyFileFor(s.file))!);
+    const good = await checkRecord(text, print);
+    assert.deepEqual([good.problem, good.quantum, good.sessions[0]!.recordKey], [undefined, real.length, print]);
+
+    const stolen = privateKeyToAccount(generatePrivateKey()); // stands in for the session key: the start line is re-approved for it below
+    const rebuild = async (change: (e: Entry, i: number) => Entry["data"], quantum?: QuantumSession, keep = false) => {
+      const out: Entry[] = [];
+      for (const [i, e] of real.entries()) {
+        const { hash: _h, sig: _s, pqSig, ...body } = e;
+        let data = change(structuredClone(e), i);
+        if (e.type === "start") {
+          const typedData = structuredClone((e.data as any).approval.typedData);
+          typedData.message.agentAddress = stolen.address;
+          data = { ...data, approval: { typedData, signature: await s.owner.signTypedData(typedData) } };
+          if (quantum) data.quantum = quantum.start; else if (!keep) delete data.quantum;
+        }
+        const line = await signLine({ ...body, data, by: stolen.address, prev: out.at(-1)?.hash ?? FIRST }, stolen, quantum);
+        out.push(keep ? { ...line, pqSig: pqSig! } : line);
+      }
+      return out.map((e) => JSON.stringify(e)).join("\n");
+    };
+    const lie = (e: Entry) => (e.type === "proposal" ? { ...e.data, why: "fake" } : e.data);
+    // The old post-quantum signatures do not fit a rewritten session.
+    assert.match((await checkRecord(await rebuild(lie, undefined, true))).problem!, /record key did not approve/);
+    // Leaving them out passes as an old record, but not for anyone who knows the owner's record key.
+    const stripped = await rebuild(lie);
+    const plain = await checkRecord(stripped);
+    assert.deepEqual([plain.problem, plain.quantum], [undefined, 0]);
+    assert.match((await checkRecord(stripped, print)).problem!, /no record key/);
+    // Nor does a record key of their own.
+    const theirs = recordKeyFrom(crypto.getRandomValues(new Uint8Array(32)));
+    const swapped = await rebuild(lie, new QuantumSession(theirs, s.owner.address, stolen.address));
+    assert.equal((await checkRecord(swapped)).problem, undefined);
+    assert.match((await checkRecord(swapped, print)).problem!, /different record key/);
+  });
+  test("notices a post-quantum signature that is missing, borrowed or extra", async () => {
+    const s = await ready();
+    await s.guard.propose(ask()); await s.guard.off();
+    const rows = readFileSync(s.file, "utf8").trim().split("\n").map((l) => JSON.parse(l) as Entry);
+    const problem = async (at: number, pqSig?: string) => (await checkRecord(rows.map((e, i) => JSON.stringify(i === at ? { ...e, pqSig } : e)).join("\n"))).problem ?? "";
+    for (const at of [0, 1, rows.length - 1]) assert.match(await problem(at), /missing or wrong/);
+    assert.match(await problem(1, rows[2]!.pqSig), /missing or wrong/);
+    assert.match(await problem(1, "not base64!"), /missing or wrong/);
+  });
+  test("older records still check out, and a new session can follow them", async () => {
+    const s = await ready();
+    await s.guard.off();
+    // What version 0.3 wrote: the same lines with one signature. Built with its owner's keys, so nothing is forged.
+    const old = privateKeyToAccount(generatePrivateKey()), start = JSON.parse(readFileSync(s.file, "utf8").split("\n")[0]!) as Entry;
+    const typedData = structuredClone((start.data as any).approval.typedData); typedData.message.agentAddress = old.address;
+    const { quantum: _q, ...data } = start.data;
+    const first = await signLine({ n: 1, at: start.at, type: "start", data: { ...data, approval: { typedData, signature: await s.owner.signTypedData(typedData) } }, prev: FIRST, by: old.address }, old);
+    assert.equal(first.pqSig, undefined);
+    const file = path.join(mkdtempSync(path.join(dir, "old-")), "record.jsonl");
+    writeFileSync(file, `${JSON.stringify(first)}\n`);
+    const guard = new Guard({ transport: s.x.transport, record: new Recorder(file), invited: async () => true, wait: async () => {}, leak: async () => undefined });
+    await guard.finish(await s.owner.signTypedData(await guard.begin(s.owner.address, 1, AUTO) as any));
+    await guard.off();
+    const r = await verifyRecord(file);
+    assert.deepEqual([r.problem, r.entries, r.quantum, r.sessions.length], [undefined, 3, 2, 2]);
+    // A line of the old session cannot be given a second signature afterwards.
+    assert.match((await checkRecord(JSON.stringify({ ...first, pqSig: "AAAA" }))).problem!, /no key belongs/);
+  });
+  test("the record key is made once, stays off the record, and a damaged one is not replaced", async () => {
+    const folder = mkdtempSync(path.join(dir, "key-")), file = path.join(folder, "record.jsonl");
+    const print = await new Recorder(file).fingerprint();
+    assert.equal(await new Recorder(file).fingerprint(), print);
+    const seed = JSON.parse(readFileSync(keyFileFor(file), "utf8")).seed;
+    const s = await ready();
+    const mine = JSON.parse(readFileSync(keyFileFor(s.file), "utf8")).seed;
+    assert.ok(seed.length > 40 && !readFileSync(s.file, "utf8").includes(mine));
+    writeFileSync(keyFileFor(file), "{");
+    assert.throws(() => new Recorder(file), /record key .* is damaged/);
+    assert.equal(readFileSync(keyFileFor(file), "utf8"), "{");
   });
 });
 

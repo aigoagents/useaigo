@@ -1,6 +1,8 @@
 import { closeSync, fsyncSync, openSync, readFileSync, writeSync } from "node:fs";
+import path from "node:path";
 import type { LocalAccount } from "viem";
-import { checkRecord, FIRST, hashOf, type Checked, type Entry } from "./record-check.ts";
+import { b64, fingerprint, unb64 } from "../src/seal.ts";
+import { checkRecord, FIRST, QuantumSession, recordKeyFrom, signLine, type Checked, type Entry, type RecordKey } from "./record-check.ts";
 
 function lines(file: string): string[] {
   try { return readFileSync(file, "utf8").split("\n").filter(Boolean); }
@@ -8,17 +10,43 @@ function lines(file: string): string[] {
 }
 
 /**
+ * The owner's record key: post-quantum, made once and kept next to the record. It vouches for each session's own key,
+ * so its fingerprint is what other people can recognise the record by. It cannot trade or move money.
+ */
+export function readRecordKey(file: string): RecordKey | undefined {
+  let text: string;
+  try { text = readFileSync(file, "utf8"); }
+  catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined; throw e; }
+  try { return recordKeyFrom(unb64((JSON.parse(text) as { seed: string }).seed, 32)); }
+  catch { throw new Error(`The record key ${file} is damaged. Put back a copy, or move it somewhere else to start with a new key`); }
+}
+function openRecordKey(file: string): RecordKey {
+  const have = readRecordKey(file);
+  if (have) return have;
+  const seed = crypto.getRandomValues(new Uint8Array(32));
+  const fd = openSync(file, "wx", 0o600);   // never over an existing key
+  try { writeSync(fd, `${JSON.stringify({ use: "aigo Guard record key", algorithm: "ML-DSA-65", seed: b64(seed) })}\n`); fsyncSync(fd); } finally { closeSync(fd); }
+  return recordKeyFrom(seed);
+}
+export const keyFileFor = (record: string) => path.join(path.dirname(record), "guard-record-key.json");
+export const fingerprintOf = (key: RecordKey) => fingerprint(b64(key.publicKey));
+
+/**
  * A record of every decision, one JSON line each. Each line holds the hash of the line before it and is signed
- * by the session's trading key. That key only ever lived in memory, so once Guard is closed nobody can add,
- * change or reorder that session's lines without it showing. Lines cut from the very end cannot be noticed.
+ * by the session's trading key and by a post-quantum key made for the session. Both only ever lived in memory, so once
+ * Guard is closed nobody can add, change or reorder that session's lines without it showing, and breaking today's
+ * wallet signatures would not be enough. Lines cut from the very end cannot be noticed.
  */
 export class Recorder {
   #file: string;
   #n = 0;
   #prev = FIRST;
   #turn: Promise<unknown> = Promise.resolve();
+  #recordKey: RecordKey;
+  #quantum: QuantumSession | undefined;
   constructor(file: string) {
     this.#file = file;
+    this.#recordKey = openRecordKey(keyFileFor(file));
     const last = lines(file).at(-1);
     if (!last) return;
     try {
@@ -30,18 +58,23 @@ export class Recorder {
   /** Written to disk before this returns. If it throws, the thing it describes must not happen. */
   add(key: LocalAccount, type: string, data: Record<string, unknown>): Promise<Entry> {
     const run = async () => {
+      if (type === "start") {
+        const session = new QuantumSession(this.#recordKey, String(data.owner), key.address);
+        this.#quantum = session; data = { ...data, quantum: session.start };
+      }
       const body = { n: this.#n + 1, at: new Date().toISOString(), type, data: JSON.parse(JSON.stringify(data)) as Record<string, unknown>, prev: this.#prev, by: key.address };
-      const hash = hashOf(body);
-      const entry: Entry = { ...body, hash, sig: await key.signMessage({ message: hash }) };
+      const entry = await signLine(body, key, this.#quantum?.by === key.address ? this.#quantum : undefined);
       const fd = openSync(this.#file, "a", 0o600);
       try { writeSync(fd, `${JSON.stringify(entry)}\n`); fsyncSync(fd); } finally { closeSync(fd); }
-      this.#n = body.n; this.#prev = hash;
+      this.#n = body.n; this.#prev = entry.hash;
       return entry;
     };
     const next = this.#turn.then(run);
     this.#turn = next.catch(() => {});
     return next;
   }
+  /** The fingerprint to hand to anyone who should be able to check this record. */
+  fingerprint(): Promise<string> { return fingerprintOf(this.#recordKey); }
 }
 
-export const verifyRecord = (file: string): Promise<Checked> => checkRecord(lines(file).join("\n"));
+export const verifyRecord = (file: string, expected?: string): Promise<Checked> => checkRecord(lines(file).join("\n"), expected);

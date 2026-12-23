@@ -39,6 +39,7 @@ Every question is closed on your computer before it leaves, without any setting.
 | Sealing key | X-Wing: ML-KEM-768 with X25519 | `src/seal.ts` |
 | Question and answer | AES-256-GCM, with keys from HKDF-SHA256 | `src/seal.ts` |
 | Signature on each answer | ML-DSA-65 | `src/seal.ts` |
+| Second signature on each line of Guard's record | ML-DSA-65, next to the trading key's own | `web/record-check.ts` |
 
 The agent checks the signature before it trusts an answer. If sealing fails, it stops and never sends the question open.
 
@@ -72,7 +73,8 @@ You can see what each side learns at [useaigo.com/sealed](https://useaigo.com/se
 | Which tools does an AI get? | `web/mcp.ts` |
 | Who decides about a trade in Guard? | `web/guard-rules.ts`, `web/guard.ts` |
 | How are orders sent to Hyperliquid? | `web/orders.ts`, `web/desk.ts` |
-| How are the signed record and receipts checked? | `web/record-check.ts`, `web/receipt-check.ts` |
+| How is Guard's record signed, with both signatures? | `web/record.ts`, `web/record-check.ts` |
+| How are the record and receipts checked? | `web/record-check.ts`, `web/receipt-check.ts` |
 | How does Guard see that two accounts are tied? | `web/footprint.ts`, `src/funding.ts` |
 
 ## Build and test
