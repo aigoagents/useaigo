@@ -26,9 +26,10 @@ import { guardServer, newToken } from "./guard-server.ts";
 import { Guard } from "./guard.ts";
 import { chain, home, limits, readKey, run, seal, site, walletFile } from "./home.ts";
 import { serveMcp } from "./mcp.ts";
-import type { AccountCheck, SellerCheck, TokenCheck } from "./sdk.ts";
+import type { AccountCheck, MarketMemory, SellerCheck, TokenCheck, WhatIf } from "./sdk.ts";
 import { askerOf, checkAnswer, checkCard, newChallenge } from "../src/card.ts";
-import { answerAs, cardFile, issueCard, savedCard } from "./card-file.ts";
+import { Plan, readPast, rehearse } from "./rehearse.ts";
+import { answerAs, cardFile, issueCard, renewKey, savedCard } from "./card-file.ts";
 import { fingerprintOf, keyFileFor, readRecordKey, Recorder, verifyRecord } from "./record.ts";
 
 const HELP = `aigo buyer agent. Buys perp market answers from ${site}
@@ -41,6 +42,8 @@ Pays in ${chain.currency} on ${chain.name}${chain.live ? ". This is real money" 
   ${run} account <address>   check all open positions of a Hyperliquid account, $0.004
   ${run} check <address>     who really pays an x402 seller, read from Base, $0.006. Takes a web address or a 0x address
   ${run} token <address>     can a token on Base be sold again? Tested without real money, $0.007. Also: --usd 200
+  ${run} memory BTC          how long one side has been crowded, $0.008
+  ${run} whatif <address> --coin ETH --side long --usd 500 --leverage 3   an account before and after a planned trade, $0.009
   ${run} tickets    buy 20 private tickets for $0.02. aigo cannot tell which wallet bought them
   ${run} allow <address>   approve another x402 shop, after showing its price and who is paid
   ${run} pay <address>     buy from an approved shop. Also: --max 0.05, --method POST, --body '{"q":"x"}', --body @file.json, --out file
@@ -64,12 +67,15 @@ Who is this agent? A card ties a name, the wallet and a post-quantum key togethe
   ${run} card ask shop.example.com             make a challenge as that shop, for an agent to answer
   ${run} card answer <challenge> --to shop.example.com   prove that you hold the card's key now
 
+  ${run} card renew           move to a new key. The old one signs for it, so whoever knows you can follow
+
   ${run} mcp        for AI apps: lets Claude and others buy through this agent
   ${run} skill      save the four aigo skills in Claude's skills folder
 
 aigo Guard: let an AI trade on Hyperliquid inside your rules. Real money, invited wallets only.
 
   ${run} guard      open Guard on this computer
+  ${run} rehearse BTC --side long --usd 25 --leverage 2 --stop 2 --target 4   a plan under your rules, on past prices. Free, no wallet. Also: --hold 24, --days 30
   ${run} verify     check the signed record of every decision. Someone else's: --file record.jsonl --key <fingerprint they gave you>`;
 
 async function prices() {
@@ -261,6 +267,44 @@ async function token(address: string, usd: string | undefined) {
   for (const n of d.notes) console.log(`  ${n}`);
   console.log("This was a simulation. It says nothing about tomorrow, and is not advice.");
 }
+async function paidAnswer<T>(at: string, query: Record<string, string>): Promise<T> {
+  const l = limits(), key = readKey();
+  if (!key && !purseOf(l).left()) throw new Error(`No wallet yet. Run: ${run} wallet`);
+  const { data, transaction } = await createBuyer(site, key, l, console.log, seal)(`${at}?${new URLSearchParams(query)}`);
+  if (transaction) console.log(`  ${chain.explorer}/tx/${transaction}`);
+  return data as T;
+}
+async function memory(coin: string) {
+  const d = await paidAnswer<MarketMemory>("/v1/tools/market-memory", { coin }), money = (n: number) => `${n < 0 ? "-" : ""}$${Math.abs(n)}`;
+  console.log(`${d.coin}: funding is ${d.fundingAnnualPct}% a year, higher than in about ${d.rank}% of the last ${d.hoursRead} hours`);
+  for (const n of d.notes) console.log(`  ${n}`);
+  console.log(`Average: ${d.averageAnnualPct.day}% over a day, ${d.averageAnnualPct.week}% over a week, ${d.averageAnnualPct.all}% over all of it`);
+  console.log(`A $1,000 long would have paid ${money(d.longCostPer1000Usd.day)} in a day, ${money(d.longCostPer1000Usd.week)} in a week. Below zero it was paid`);
+  console.log("This is the past, not a forecast, and not advice.");
+}
+async function whatif(address: string, v: { coin?: string | undefined; side?: string | undefined; usd?: string | undefined; leverage?: string | undefined; margin?: string | undefined }) {
+  if (!v.coin || !v.side || !v.usd || !v.leverage) throw new Error(`Name the trade: ${run} whatif ${address} --coin ETH --side long --usd 500 --leverage 3`);
+  const d = await paidAnswer<WhatIf>("/v1/tools/what-if", { address, coin: v.coin, side: v.side, usd: v.usd, leverage: v.leverage, ...(v.margin && v.margin !== TOUR_OPTIONS.margin.default && { margin: v.margin }) });
+  const line = (name: string, a: WhatIf["before"]) => console.log(`${name.padEnd(7)} equity $${a.equityUsd}, net $${a.netUsd}, ${a.totalLeverage ?? "no"}x, ${a.positionCount} positions`);
+  console.log(`${d.trade.side} $${d.trade.usd} of ${d.trade.coin} at ${d.trade.leverage}x, ${d.trade.margin} margin. Nothing was sent.`);
+  line("Before:", d.before); line("After:", d.after);
+  if (d.position) console.log(d.position.liquidationPrice === null ? "The position has no liquidation price." : `The position is liquidated at about ${d.position.liquidationPrice}, a move of ${d.position.moveToLiquidationPct}%`);
+  for (const n of d.notes) console.log(`  ${n}`);
+  console.log("These are estimates, not advice.");
+}
+async function rehearsal(coin: string, v: { side?: string | undefined; usd?: string | undefined; leverage?: string | undefined; stop?: string | undefined; target?: string | undefined; hold?: string | undefined; days?: string | undefined }) {
+  const n = (s: string | undefined) => (s === undefined ? undefined : Number(s));
+  const plan = Plan.safeParse({ coin, side: v.side, usd: n(v.usd), leverage: n(v.leverage), stopPct: n(v.stop), targetPct: n(v.target), holdHours: n(v.hold), days: n(v.days) });
+  if (!plan.success) throw new Error(`${plan.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}\nFor example: ${run} rehearse BTC --side long --usd 25 --leverage 2 --stop 2 --target 4`);
+  const rules = savedRules(), d = rehearse(plan.data, await readPast(plan.data), rules);
+  console.log(`${d.coin}, ${d.from.slice(0, 10)} to ${d.to.slice(0, 10)}, with ${existsSync(rulesFile) ? "your saved Guard rules" : "Guard's careful rules"}`);
+  console.log(`${d.trades} trades: ${d.wins} won, ${d.losses} lost. ${d.ended.stop} hit the stop, ${d.ended.target} the target, ${d.ended.time} ran out of time`);
+  console.log(`Result: ${d.resultUsd < 0 ? "-" : ""}$${Math.abs(d.resultUsd).toFixed(2)}, after $${d.feesUsd.toFixed(2)} of fees. Worst day ${d.worstDayUsd < 0 ? "-" : ""}$${Math.abs(d.worstDayUsd).toFixed(2)}, ${d.mostLossesInARow} losses in a row at most`);
+  if (d.refused.length) console.log("Guard refused:");
+  for (const r of d.refused.slice(0, 5)) console.log(`  ${r.times} times: ${r.why}`);
+  for (const note of d.notes) console.log(`  ${note}`);
+  console.log("Nothing was sent. The past does not say what comes next, and this is not advice.");
+}
 function listShops() {
   const list = shopsOf(limits()).all();
   if (!list.length) console.log(`No shops yet. Approve one with: ${run} allow https://...`);
@@ -285,6 +329,10 @@ async function card(rest: string[], v: { name?: string | undefined; key?: string
   } else if (what === "ask") {
     if (!target) throw new Error(`Name the place that asks: ${run} card ask shop.example.com`);
     console.log(newChallenge(target));
+  } else if (what === "renew") {
+    if (target) throw new Error(`Unknown: ${target}. Run it with --help`);
+    const { card: fresh, oldKeyFile } = await renewKey(), c = await checkCard(fresh);
+    console.log(`New key, signed by the old one.\n\nName:        ${c.name}\nFingerprint: ${c.fingerprint}\nFile:        ${cardFile}\n\nGive the new card to whoever has the old one: they can check that it is still you.\nThe old key is in ${oldKeyFile}. If somebody else may have it, tell people the new fingerprint yourself, because a thief could sign a change too.`);
   } else if (what === "answer") {
     if (!target) throw new Error(`Paste the challenge: ${run} card answer shop.example.com/... --to shop.example.com`);
     if (!v.to) throw new Error(`This challenge says it comes from ${askerOf(target)}. If that is where you are, add: --to ${askerOf(target)}`);
@@ -298,6 +346,7 @@ async function card(rest: string[], v: { name?: string | undefined; key?: string
     const c = v.challenge === undefined ? await checkCard(value, v.key) : await checkAnswer(value, v.challenge, { expected: v.key });
     console.log(`Name:        ${c.name}, chosen by the agent itself\nWallet:      ${c.wallet}\nFingerprint: ${c.fingerprint}\nIssued:      ${c.issuedAt}\n`);
     console.log(v.challenge === undefined ? "Both signatures are good: the wallet and the key vouch for each other. Anyone can hold a copy of a card. To know that you are talking to this agent, give it a challenge." : "Good: whoever answered holds this card's key right now.");
+    if (c.movedFrom) console.log("This agent moved to a new key, and the one you named signed the change. Keep the new fingerprint.");
     if (!v.key) console.log("Keep the fingerprint. Next time, --key makes sure that it is still the same agent.");
   } else throw new Error(`Unknown: card ${what}. Run it with --help`);
 }
@@ -371,7 +420,7 @@ function skill(to = path.join(homedir(), ".claude", "skills"), force = false) {
 }
 
 try {
-  const { values, positionals } = parseArgs({ allowPositionals: true, options: { ...TOUR_OPTIONS, to: { type: "string" }, method: { type: "string" }, body: { type: "string" }, max: { type: "string" }, out: { type: "string" }, force: { type: "boolean" }, file: { type: "string" }, key: { type: "string" }, usd: { type: "string" }, name: { type: "string" }, challenge: { type: "string" }, price: { type: "string" }, about: { type: "string" }, example: { type: "string" }, url: { type: "string" }, port: { type: "string" }, host: { type: "string" }, facilitator: { type: "string" }, limit: { type: "string" }, test: { type: "boolean" }, help: { type: "boolean", short: "h" } } });
+  const { values, positionals } = parseArgs({ allowPositionals: true, options: { ...TOUR_OPTIONS, to: { type: "string" }, method: { type: "string" }, body: { type: "string" }, max: { type: "string" }, out: { type: "string" }, force: { type: "boolean" }, file: { type: "string" }, key: { type: "string" }, usd: { type: "string" }, name: { type: "string" }, challenge: { type: "string" }, price: { type: "string" }, about: { type: "string" }, example: { type: "string" }, url: { type: "string" }, port: { type: "string" }, host: { type: "string" }, facilitator: { type: "string" }, limit: { type: "string" }, test: { type: "boolean" }, stop: { type: "string" }, target: { type: "string" }, hold: { type: "string" }, days: { type: "string" }, help: { type: "boolean", short: "h" } } });
   const [command, ...rest] = positionals;
   if (values.help || !command) console.log(HELP);
   else if (command === "allow" || command === "pay" || command === "check" || command === "block") {
@@ -387,6 +436,12 @@ try {
   } else if (command === "account") {
     if (rest.length !== 1) throw new Error(`Name one account: ${run} account 0x...`);
     await account(rest[0]!);
+  } else if (command === "memory" || command === "rehearse") {
+    if (rest.length !== 1) throw new Error(`Name one market: ${run} ${command} BTC`);
+    await (command === "memory" ? memory(rest[0]!) : rehearsal(rest[0]!, values));
+  } else if (command === "whatif") {
+    if (rest.length !== 1) throw new Error(`Name one account: ${run} whatif 0x... --coin ETH --side long --usd 500 --leverage 3`);
+    await whatif(rest[0]!, values);
   } else if (command === "find") {
     if (!rest.length) throw new Error(`Say what you need: ${run} find "weather forecast"`);
     await find(rest.join(" "), values.max, values.limit);
@@ -411,7 +466,7 @@ try {
     if (transaction) console.log(`  ${chain.explorer}/tx/${transaction}`);
     console.log("Wait a while before using them. Tickets spent right after they were bought are easier to guess.");
   } else if (command === "mcp") {
-    await serveMcp(site, readKey, limits(), doorFile, run, seal);
+    await serveMcp(site, readKey, limits(), doorFile, run, seal, savedRules);
   } else if (command === "guard") {
     await guard();
   } else if (command === "skill") {

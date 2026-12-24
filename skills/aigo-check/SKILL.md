@@ -5,7 +5,7 @@ description: Look before paying or trusting on Base. Checks who really pays an x
 
 # Look before you pay
 
-All three checks are free at the MCP address `https://useaigo.com/mcp`, with nothing to install and no wallet:
+All four checks are free at the MCP address `https://useaigo.com/mcp`, with nothing to install and no wallet:
 
 ```
 claude mcp add --transport http aigo-free https://useaigo.com/mcp
@@ -16,6 +16,7 @@ claude mcp add --transport http aigo-free https://useaigo.com/mcp
 | Who really pays this seller? | `aigo_seller_check` | https://useaigo.com/sellers |
 | Can this token be sold again? | `aigo_token_check` | https://useaigo.com/tokens |
 | Is this the agent it says it is? | `aigo_agent_card_challenge`, then `aigo_agent_card_check` | https://useaigo.com/card |
+| Did aigo really give this answer? | `aigo_receipt_check` | https://useaigo.com/proof |
 
 The installed package has paid versions of the first two, signed by aigo: a week of payments for $0.006 (`npx useaigo check <address>`) and any test size for $0.007 (`npx useaigo token <address> --usd 200`).
 

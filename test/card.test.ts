@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, test } from "node:test";
@@ -66,7 +66,17 @@ test("the program keeps one key, answers only the right place, and never prints 
   const go = (...args: string[]) => new Promise<{ code: number; out: string }>((done) => execFile(process.execPath, [file, ...args], { env: { ...process.env, AIGO_HOME: dir, BUYER_PRIVATE_KEY: "" } }, (e, a, b) => done({ code: e ? 1 : 0, out: a + b })));
   assert.match((await go("card", "--name", "Mine")).out, /No wallet yet/); await go("wallet");
   const first = await go("card", "--name", "Mine"), again = await go("card", "--name", "Mine two"), print = (s: string) => /Fingerprint: (\w{64})/.exec(s)![1];
-  assert.equal(print(first.out), print(again.out)); assert.match((await go("card")).out, /Mine two/);
+  assert.equal(print(first.out), print(again.out));
+  // Moving to a new key: the old one signs, is kept, and whoever knew it can follow, up to three moves back.
+  const card = path.join(dir, "agent-card.json"), read = () => JSON.parse(readFileSync(card, "utf8")) as AgentCard, moving = path.join(dir, "agent-key.json"), start = readFileSync(moving, "utf8"), prints = [print(first.out)!];
+  for (let i = 0; i < 4; i++) { const r = await go("card", "renew"); assert.equal(r.code, 0, r.out); assert.ok(!r.out.includes(JSON.parse(readFileSync(moving, "utf8")).seed)); prints.push((await checkCard(read())).fingerprint); }
+  assert.equal(new Set(prints).size, 5); assert.ok(readFileSync(card).length < 60_000);
+  assert.equal((await checkCard(read(), prints[1])).movedFrom, prints[1]); await assert.rejects(checkCard(read(), prints[0]), /different key/);
+  const kept = readdirSync(dir).filter((f) => f.startsWith("agent-key-until-")).sort(); assert.equal(kept.length, 4); assert.equal(readFileSync(path.join(dir, kept[0]!), "utf8"), start);
+  assert.match((await go("card", "check", card, "--key", prints[3]!)).out, /moved to a new key/);
+  await go("card", "--name", "Mine two"); assert.equal((await checkCard(read(), prints[3])).movedFrom, prints[3]); // a new name keeps the history
+  first.out = first.out.replace(prints[0]!, prints[4]!);
+  assert.match((await go("card")).out, /Mine two/);
   const ask = (await go("card", "ask", "shop.example.com")).out.trim();
   assert.match((await go("card", "answer", ask, "--to", "other.example.com")).out, /not from other/); assert.equal((await go("card", "answer", ask)).code, 1);
   const answer = await go("card", "answer", ask, "--to", "shop.example.com"), saved = path.join(dir, "answer.json"); writeFileSync(saved, answer.out);

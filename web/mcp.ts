@@ -11,15 +11,20 @@ import { PACK } from "../src/tickets.ts";
 import { products } from "../src/products.ts";
 import { checkAnswer, checkCard, newChallenge } from "../src/card.ts";
 import { answerAs, savedCard } from "./card-file.ts";
-import { Proposal } from "./guard-rules.ts";
+import { answerIsSigned, checkKeys, type SignedKeys } from "../src/seal.ts";
+import { Proposal, type Rules } from "./guard-rules.ts";
+import { receiptSigner, type Receipt } from "../src/receipt-check.ts";
+import { verifyRecord } from "./record.ts";
+import { Plan, readPast, rehearse } from "./rehearse.ts";
+import { VERSION } from "../src/network.ts";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
-const TOOLS = { data: "aigo_market_data", analysis: "aigo_market_analysis", tool: "aigo_position_check", depth: "aigo_order_cost", account: "aigo_account_check", seller: "aigo_seller_check", token: "aigo_token_check" } as const;
+const TOOLS = { data: "aigo_market_data", analysis: "aigo_market_analysis", tool: "aigo_position_check", depth: "aigo_order_cost", account: "aigo_account_check", seller: "aigo_seller_check", token: "aigo_token_check", memory: "aigo_market_memory", whatif: "aigo_what_if" } as const;
 
 /** Lets an AI app such as Claude buy from aigo. Speaks MCP on stdin and stdout, so nothing else may print to stdout. */
-export async function serveMcp(site: string, readKey: () => `0x${string}` | undefined, limits: Limits, doorFile: string, run: string, seal: BuyerOptions = {}) {
-  const server = new McpServer({ name: "aigo", version: "0.10.0" });
+export async function serveMcp(site: string, readKey: () => `0x${string}` | undefined, limits: Limits, doorFile: string, run: string, seal: BuyerOptions = {}, rules?: () => Rules) {
+  const server = new McpServer({ name: "aigo", version: VERSION });
   const text = (value: unknown) => ({ content: [{ type: "text" as const, text: typeof value === "string" ? value : JSON.stringify(value) }] });
 
   for (const p of products) {
@@ -127,6 +132,60 @@ export async function serveMcp(site: string, readKey: () => `0x${string}` | unde
     } catch (e) { return failed(e); }
   });
 
+  server.registerTool("aigo_markets", {
+    title: "Which markets there are",
+    description: "Free, needs no wallet. Finds the exact name of a perp market, crypto, stock or index, for the other tools. Without a word it gives the ones with the most money in them.",
+    inputSchema: { name: z.string().max(20).optional().describe("Part of a name, such as BTC or NV") }, annotations: { readOnlyHint: true, openWorldHint: true },
+  }, async ({ name }) => {
+    try {
+      const res = await fetch(new URL(name ? "/api/board?all=1" : "/api/board", site), { signal: AbortSignal.timeout(20_000), redirect: "error" });
+      if (!res.ok) throw new Error(`aigo answered ${res.status}`);
+      const board = await res.json() as { coins?: string[]; stocks?: string[] };
+      if (!name) return text(board);
+      const has = (list: string[] = []) => list.filter((c) => c.toLowerCase().includes(name.toLowerCase())).slice(0, 30);
+      return text({ crypto: has(board.coins), stocks: has(board.stocks) });
+    } catch (e) { return failed(e); }
+  });
+  server.registerTool("aigo_receipt_check", {
+    title: "Did aigo really say this?",
+    description: "Free. Checks one line of receipts.jsonl: that aigo signed the receipt and the answer in it, and that nothing was changed. The answer's signature is post-quantum (ML-DSA-65).",
+    inputSchema: { receipt: z.string().max(200_000).describe("One line of the file, as JSON text") }, annotations: { readOnlyHint: true, openWorldHint: true },
+  }, async ({ receipt }) => {
+    try {
+      let r: Partial<Receipt> & { answer?: { body: string; signature: string } };
+      try { r = JSON.parse(receipt); } catch { throw new Error("That is not JSON text"); }
+      if (!r?.payload && !r?.answer) throw new Error("That is not a receipt from aigo");
+      const get = async (at: string) => { const res = await fetch(new URL(at, site), { signal: AbortSignal.timeout(20_000), redirect: "error" }); if (!res.ok) throw new Error(`aigo answered ${res.status}`); return res.json(); };
+      const { receipts } = await get("/v1/catalog") as { receipts?: { signer: string } };
+      let answerSigned: boolean | undefined;
+      if (r.answer) {
+        if (!seal.identity) throw new Error("This copy of the program does not know aigo's fingerprint, so it cannot check answers");
+        const keys = await get("/v1/keys") as SignedKeys;
+        await checkKeys(keys, seal.identity);
+        answerSigned = [keys.identity, ...(keys.changes ?? []).map((c) => c.from)].some((k) => answerIsSigned(r.answer!.body, r.answer!.signature, k));
+      }
+      const receiptSigned = r.payload && (await receiptSigner(r as Receipt).catch(() => "")).toLowerCase() === receipts?.signer.toLowerCase();
+      return text({ good: receiptSigned !== false && answerSigned !== false, ...(r.payload && { receiptSigned, paidFor: r.payload.resourceUrl, payer: r.payload.payer, at: new Date(Number(r.payload.issuedAt) * 1000).toISOString(), transaction: r.payload.transaction }), ...(r.answer && { answerSigned }) });
+    } catch (e) { return failed(e); }
+  });
+  server.registerTool("aigo_record_check", {
+    title: "Check Guard's record",
+    description: "Free, works offline. Goes through the signed record of every decision aigo Guard made on this computer and says if a line was changed, moved or removed. Lines cut from the very end cannot be noticed.",
+    inputSchema: {}, annotations: { readOnlyHint: true, openWorldHint: false },
+  }, async () => {
+    try {
+      const r = await verifyRecord(path.join(path.dirname(limits.ledgerFile), "guard-record.jsonl"));
+      return text(r.entries || r.problem ? { good: !r.problem, ...r } : "There is no record yet.");
+    } catch (e) { return failed(e); }
+  });
+  if (rules) server.registerTool("aigo_rehearse", {
+    title: "Rehearse a plan on past prices",
+    description: "Free, needs no wallet and sends no order. Runs one trading plan through the owner's own Guard rules over up to 90 days of real hourly prices: how often Guard would have refused, what the trades would have made after fees and funding, the worst day. Report losses, refusals and notes as plainly as gains. The past does not say what comes next.",
+    inputSchema: Plan, annotations: { readOnlyHint: true, openWorldHint: true },
+  }, async (plan) => {
+    try { return text(rehearse(plan, await readPast(plan), rules())); } catch (e) { return failed(e); }
+  });
+
   server.registerTool("aigo_agent_card", {
     title: "This agent's card",
     description: "Free. The card that says who this agent is: its name, its wallet and its post-quantum key, signed by both. Hand it to a shop or another agent only when the user agrees, because it ties the name to the wallet and its payments. The owner makes the card, in a terminal.",
@@ -140,8 +199,8 @@ export async function serveMcp(site: string, readKey: () => `0x${string}` | unde
   });
   server.registerTool("aigo_agent_card_check", {
     title: "Check another agent's card",
-    description: "Free, works offline. Checks a card, or an answer to a challenge from aigo_agent_card_challenge. The name on a card is the agent's own choice. Compare the fingerprint with the one from last time. A good card says who signs, not that they are honest.",
-    inputSchema: { card: z.string().max(30_000).describe("The card or the answer, as JSON text"), challenge: z.string().max(400).optional().describe("The challenge you handed out, when this is an answer"), fingerprint: z.string().max(64).optional().describe("The fingerprint you expect, if you know it") },
+    description: "Free, works offline. Checks a card, or an answer to a challenge from aigo_agent_card_challenge. The name on a card is the agent's own choice. Compare the fingerprint with the one from last time. If the agent moved to a new key, signed by the old one, movedFrom says so: keep the new fingerprint. A good card says who signs, not that they are honest.",
+    inputSchema: { card: z.string().max(70_000).describe("The card or the answer, as JSON text"), challenge: z.string().max(400).optional().describe("The challenge you handed out, when this is an answer"), fingerprint: z.string().max(64).optional().describe("The fingerprint you expect, if you know it") },
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, async (a) => {
     try {

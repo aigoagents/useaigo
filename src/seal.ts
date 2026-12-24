@@ -2,6 +2,8 @@
 import { ml_kem768_x25519 as kem } from "@noble/post-quantum/hybrid.js";
 import { ml_dsa65 as dsa } from "@noble/post-quantum/ml-dsa.js";
 
+import { follows, type KeyChange } from "./keychange.ts";
+
 export type Bytes = Uint8Array<ArrayBuffer>;
 const utf8 = (s: string) => new TextEncoder().encode(s) as Bytes;
 export const b64 = (b: Uint8Array) => { let s = ""; for (const x of b) s += String.fromCharCode(x); return btoa(s); };
@@ -30,14 +32,14 @@ export interface Keys {
   tickets: { algorithm: string; publicKey: string; count: number; priceUsd: string; worthUsd: string };
 }
 /** What /v1/keys answers. `signed` is the exact text the signature covers. */
-export interface SignedKeys { identity: string; signed: string; signature: string }
+export interface SignedKeys { identity: string; signed: string; signature: string; /** How aigo came to this key, oldest first. Left out while it still has its first one. */ changes?: KeyChange[] }
 export function signKeys(keys: Keys, identity: { publicKey: Uint8Array; secretKey: Uint8Array }): SignedKeys {
   const signed = JSON.stringify(keys);
   return { identity: b64(identity.publicKey), signed, signature: b64(dsa.sign(utf8(signed), identity.secretKey, KEYS)) };
 }
-/** Accepts keys only from the aigo whose fingerprint came with this program. Whoever carries the traffic cannot swap in their own. */
+/** Accepts keys only from the aigo whose fingerprint came with this program, or from one that it handed over to with its own signature. Whoever carries the traffic cannot swap in their own. */
 export async function checkKeys(k: SignedKeys, expected: string): Promise<Keys> {
-  if (await fingerprint(k.identity) !== expected) throw new Error("This server is not the aigo this program was made for. If aigo announced a new key, update");
+  if (!await follows(expected, k.identity, k.changes, "aigo identity")) throw new Error("This server is not the aigo this program was made for. If aigo announced a new key, update");
   if (!dsa.verify(unb64(k.signature), utf8(k.signed), unb64(k.identity), KEYS)) throw new Error("The server's keys are not signed by aigo");
   const keys = JSON.parse(k.signed) as Keys;
   if (!(Date.parse(keys.seal.expires) > Date.now())) throw new Error("The server's sealing key is out of date. Check this computer's clock");

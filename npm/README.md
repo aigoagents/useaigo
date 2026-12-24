@@ -84,6 +84,8 @@ console.log(token.reading, token.comesBackPct);
 | `accountCheck({ address })` | $0.004 |
 | `sellerCheck({ address })` | $0.006 |
 | `tokenCheck({ address, usd })` | $0.007 |
+| `marketMemory({ coin })` | $0.008 |
+| `whatIf({ address, coin, side, usd, leverage, margin })` | $0.009 |
 | `buyTickets()` | $0.02 for 20 |
 | `pay(url, { method, body, maxUsd })` | set by the shop |
 | `shops()` | free |
@@ -114,9 +116,28 @@ npx useaigo token 0x9d5E07464395e0fB23A117DEfb2af3eba61cb601 --usd 50   # $0.007
 
 Free in your browser at [useaigo.com/tokens](https://useaigo.com/tokens). It describes one moment: an owner can change things tomorrow, and a contract written to spot a test could still fool it. [What it tries and what it misses](https://useaigo.com/docs#token-check)
 
+## Before a trade
+
+```sh
+npx useaigo memory ETH      # how long one side has been crowded, $0.008
+npx useaigo whatif 0x... --coin ETH --side long --usd 500 --leverage 3   # an account before and after, $0.009
+npx useaigo rehearse BTC --side long --usd 25 --leverage 2 --stop 2 --target 4   # free, no wallet
+```
+
+The rehearsal runs a plan through your aigo Guard rules over up to 90 days of real hourly prices, with fees and funding. In JavaScript:
+
+```js
+import { rehearse } from "useaigo";
+
+const past = await rehearse({ coin: "BTC", side: "long", usd: 25, leverage: 2, stopPct: 2, targetPct: 4, days: 30 });
+console.log(past.trades, past.resultUsd, past.worstDayUsd, past.refused);
+```
+
+None of the three sends an order. They describe the past or estimate, and are not advice. [How they work](https://useaigo.com/docs#market-memory)
+
 ## Nothing to install
 
-The free checks (tokens, sellers, agent cards) are also an MCP server at one address. It holds no wallet and can spend nothing.
+The free checks (tokens, sellers, agent cards, receipts) are also an MCP server at one address. It holds no wallet and can spend nothing.
 
 ```
 claude mcp add --transport http aigo-free https://useaigo.com/mcp
@@ -129,6 +150,7 @@ A name, the wallet and an ML-DSA-65 key that vouch for each other. Free, and not
 ```
 npx useaigo card --name "My agent"
 npx useaigo card check card.json
+npx useaigo card renew            # move to a new key, signed by the old one
 ```
 
 In your own shop, to know who is asking:

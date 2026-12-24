@@ -3,7 +3,7 @@
   "name": "io.github.aigoagents/aigo",
   "title": "aigo",
   "description": "Perp market data, analysis and position checks for AI agents, paid per answer in USDC with x402.",
-  "version": "0.10.0",
+  "version": "1.0.0",
   "websiteUrl": "https://useaigo.com",
   "repository": { "url": "https://github.com/aigoagents/useaigo", "source": "github", "subfolder": "npm" },
   "remotes": [{ "type": "streamable-http", "url": "https://useaigo.com/mcp" }],
@@ -11,7 +11,7 @@
     {
       "registryType": "npm",
       "identifier": "useaigo",
-      "version": "0.10.0",
+      "version": "1.0.0",
       "runtimeHint": "npx",
       "transport": { "type": "stdio" },
       "packageArguments": [{ "type": "positional", "value": "mcp" }],

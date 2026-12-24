@@ -12,15 +12,21 @@ export interface Market {
   openInterestUsd: number;
   volume24hUsd: number;
   maxLeverage: number;
+  /** The exchange never lets this market share margin with other positions. */
+  ownMarginOnly?: boolean;
 }
 export interface Candle { time: number; high: number; low: number; close: number }
 export interface Level { price: number; size: number }
+/** One settled hour of funding, in percent of the position. */
+export interface FundingHour { time: number; hourlyPct: number }
 /** Best prices first on both sides. */
 export interface Book { time: number; bids: Level[]; asks: Level[] }
 export interface MarketSource {
   crypto(): Promise<Market[]>;
   stocks(): Promise<Market[]>; // stocks, funds and indices
   candles(coin: string): Promise<Candle[]>;
+  /** Settled funding of about the last three weeks, oldest first. */
+  funding(coin: string): Promise<FundingHour[]>;
   /** The live order book. `digits` groups prices to that many significant digits. */
   book(coin: string, digits?: number): Promise<Book>;
   /** Open positions of any account, and the money behind them. `address` in lower case. */
@@ -33,7 +39,7 @@ export class UpstreamError extends Error {}
 
 const num = z.coerce.number().refine(Number.isFinite);
 const Snapshot = z.tuple([
-  z.object({ collateralToken: z.number().optional(), universe: z.array(z.object({ name: z.string(), maxLeverage: z.number(), isDelisted: z.boolean().optional() })) }),
+  z.object({ collateralToken: z.number().optional(), universe: z.array(z.object({ name: z.string(), maxLeverage: z.number(), isDelisted: z.boolean().optional(), onlyIsolated: z.boolean().optional() })) }),
   z.array(z.object({
     funding: z.string(), openInterest: z.string(), prevDayPx: z.string(),
     dayNtlVlm: z.string(), markPx: z.string().nullable(),
@@ -52,6 +58,7 @@ const State = z.object({
   }) })),
 });
 const Wallet = z.object({ portfolioMarginEnabled: z.boolean().optional(), tokenToAvailableAfterMaintenance: z.array(z.tuple([z.number(), num])).optional() });
+const FundingPast = z.array(z.object({ time: z.number(), fundingRate: num }));
 const Candles = z.array(z.object({ t: z.number(), h: num, l: num, c: num }));
 
 /** Caches one value for ttlMs and shares a single in-flight request between callers. */
@@ -67,20 +74,22 @@ function cached<T>(ttlMs: number, load: () => Promise<T>) {
   };
 }
 
-/** Hyperliquid allows 1200 weight a minute per IP. Candles cost about 24 each, order books 2, accounts 6, prices 480 a minute in all.
- *  Candles, books and accounts are loaded before payment, so without a cap, free quotes for many markets could use up the whole allowance. */
-const CANDLE_LOADS_PER_MINUTE = 18;
+/** Hyperliquid allows 1200 weight a minute per IP. Candles cost about 24 each, funding history 45, order books 2, accounts 6, prices 480 a minute in all.
+ *  Candles, funding, books and accounts are loaded before payment, so without a cap, free quotes for many markets could use up the whole allowance. */
+const CANDLE_LOADS_PER_MINUTE = 12;
+const FUNDING_LOADS_PER_MINUTE = 3;
 const BOOK_LOADS_PER_MINUTE = 60;
 const ACCOUNT_LOADS_PER_MINUTE = 24;
 
 /** Public Hyperliquid market data. Read-only: no key, no orders. */
 export class Hyperliquid implements MarketSource {
   #candles = new Map<string, () => Promise<Candle[]>>();
+  #funding = new Map<string, { until: number; data: Promise<FundingHour[]> }>();
   #books = new Map<string, () => Promise<Book>>();
   #accounts = new Map<string, { at: number; data: Promise<Account> }>();
-  #loads = { candles: [] as number[], books: [] as number[], accounts: [] as number[] };
+  #loads = { candles: [] as number[], funding: [] as number[], books: [] as number[], accounts: [] as number[] };
 
-  #room(kind: "candles" | "books" | "accounts", most: number) {
+  #room(kind: "candles" | "funding" | "books" | "accounts", most: number) {
     const now = Date.now(), recent = this.#loads[kind].filter((t) => now - t < 60_000);
     if (recent.length >= most) throw new UpstreamError(`Too many different ${kind === "accounts" ? "accounts" : "markets"} were requested. Try again in a minute`);
     this.#loads[kind] = [...recent, now];
@@ -142,6 +151,7 @@ export class Hyperliquid implements MarketSource {
         openInterestUsd: Number(s.openInterest) * mark,
         volume24hUsd: Number(s.dayNtlVlm),
         maxLeverage: asset.maxLeverage,
+        ...(asset.onlyIsolated && { ownMarginOnly: true }),
       }];
     });
   }
@@ -162,6 +172,17 @@ export class Hyperliquid implements MarketSource {
       this.#candles.set(coin, load);
     }
     return load();
+  }
+
+  /** 500 hours, the most one request gives. A new line comes once an hour, so one look is good until shortly after the next full hour. */
+  funding(coin: string): Promise<FundingHour[]> {
+    const now = Date.now(), known = this.#funding.get(coin);
+    if (known && now < known.until) return known.data;
+    this.#room("funding", FUNDING_LOADS_PER_MINUTE);
+    const data = this.#info({ type: "fundingHistory", coin, startTime: now - 499 * 3_600_000 }).then((raw) => this.#parse(FundingPast, raw).map((f) => ({ time: f.time, hourlyPct: f.fundingRate * 100 })));
+    this.#funding.set(coin, { until: (Math.floor(now / 3_600_000) + 1) * 3_600_000 + 60_000, data });
+    data.catch(() => this.#funding.delete(coin));
+    return data;
   }
 
   /** `coin` must already be a listed market. */

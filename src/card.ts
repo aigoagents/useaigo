@@ -1,6 +1,7 @@
 // An agent's card: a name, the wallet it pays from and a post-quantum key, each vouching for the other. Runs in Node and in a browser.
 import { ml_dsa65 as dsa } from "@noble/post-quantum/ml-dsa.js";
 import { recoverMessageAddress, type LocalAccount } from "viem";
+import { follows, type KeyChange } from "./keychange.ts";
 import { b64, fingerprint, hex, unb64 } from "./seal.ts";
 
 export interface AgentCard {
@@ -14,12 +15,14 @@ export interface AgentCard {
   walletSignature: string;
   /** The key says: this wallet is mine. */
   keySignature: string;
+  /** How the agent came to this key, oldest first. Each step carries its own two signatures. */
+  changes?: KeyChange[];
 }
 /** Shows that whoever answers holds the card's key right now. */
 export interface CardAnswer { type: "aigo card answer v1"; card: AgentCard; challenge: string; at: string; signature: string }
 export interface CardKey { publicKey: Uint8Array; secretKey: Uint8Array }
 /** Only what the signatures cover. The name is the agent's own choice, so nobody has checked it. */
-export interface CheckedCard { name: string; wallet: string; fingerprint: string; issuedAt: string }
+export interface CheckedCard { name: string; wallet: string; fingerprint: string; issuedAt: string; /** The older fingerprint you asked for, when that key handed over to this one. Keep the new one from now on. */ movedFrom?: string }
 
 const utf8 = (s: string) => new TextEncoder().encode(s);
 // A signature made for one use can never pass as the other, or as a line of Guard's record.
@@ -33,11 +36,11 @@ const words = (c: { name: string; wallet: string; print: string; issuedAt: strin
   `aigo agent card v1\n\nThis wallet and this post-quantum key belong to the same agent.\nSigning this moves no money.\n\nName: ${c.name}\nWallet: ${c.wallet}\nKey: ML-DSA-65 ${c.print}\nIssued: ${c.issuedAt}`;
 const moment = (s: unknown): s is string => typeof s === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(s) && !Number.isNaN(Date.parse(s));
 
-export async function makeCard(name: string, wallet: LocalAccount, key: CardKey, now = new Date()): Promise<AgentCard> {
+export async function makeCard(name: string, wallet: LocalAccount, key: CardKey, now = new Date(), changes: KeyChange[] = []): Promise<AgentCard> {
   if (!NAME.test(name)) throw new Error("A name has 1 to 40 letters, digits, spaces, dots, dashes or underscores");
   const publicKey = b64(key.publicKey), issuedAt = now.toISOString(), address = wallet.address.toLowerCase();
   const text = words({ name, wallet: address, print: await fingerprint(publicKey), issuedAt });
-  return { type: "aigo agent card v1", name, wallet: address, algorithm: "ML-DSA-65", key: publicKey, issuedAt, walletSignature: await wallet.signMessage({ message: text }), keySignature: b64(dsa.sign(utf8(text), key.secretKey, CARD)) };
+  return { type: "aigo agent card v1", name, wallet: address, algorithm: "ML-DSA-65", key: publicKey, issuedAt, walletSignature: await wallet.signMessage({ message: text }), keySignature: b64(dsa.sign(utf8(text), key.secretKey, CARD)), ...(changes.length && { changes }) };
 }
 
 /**
@@ -50,14 +53,15 @@ export async function checkCard(value: unknown, expected?: string): Promise<Chec
   if (typeof c.name !== "string" || !NAME.test(c.name) || typeof c.wallet !== "string" || !/^0x[0-9a-f]{40}$/.test(c.wallet) || !moment(c.issuedAt)) throw new Error("The card has a part that is not readable");
   let key: Uint8Array, print: string;
   try { key = unb64(c.key, 1952); print = await fingerprint(c.key!); } catch { throw new Error("The card's key is not readable"); }
-  if (expected !== undefined && print !== expected.trim().toLowerCase()) throw new Error("This card has a different key than the one you expected");
+  const known = expected?.trim().toLowerCase();
+  if (known !== undefined && !await follows(known, c.key!, c.changes, "agent card")) throw new Error("This card has a different key than the one you expected");
   const text = words({ name: c.name, wallet: c.wallet, print, issuedAt: c.issuedAt });
   let own = false;
   try { own = dsa.verify(unb64(c.keySignature, 3309), utf8(text), key, CARD); } catch { /* stays false */ }
   if (!own) throw new Error("The post-quantum key did not sign this card");
   const signer = await recoverMessageAddress({ message: text, signature: c.walletSignature as `0x${string}` }).catch(() => "");
   if (signer.toLowerCase() !== c.wallet) throw new Error("The wallet on this card did not sign it");
-  return { name: c.name, wallet: c.wallet, fingerprint: print, issuedAt: c.issuedAt };
+  return { name: c.name, wallet: c.wallet, fingerprint: print, issuedAt: c.issuedAt, ...(known !== undefined && known !== print && { movedFrom: known }) };
 }
 
 /* ---------- is it really this agent, now? ---------- */

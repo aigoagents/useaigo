@@ -55,6 +55,8 @@ export function checkAccount(account: Account) {
     moveToLiquidationPct: move === undefined ? null : round(move * 100, 2),
   }));
 
+  const closest = positions[0];
+
   // Every market moves by the same percentage: who falls over first on the way down, and who on the way up?
   const breaks = [
     ...account.pools.map((p) => ({ what: p.name, coins: p.holdings.map((h) => h.coin), move: poolBreaksAt(p) })),
@@ -71,7 +73,7 @@ export function checkAccount(account: Account) {
     fundingPerDayUsd: round(funding, 2),
     fundingDirection: funding > 0 ? "you pay" : funding < 0 ? "you receive" : "none",
     positionCount: all.length,
-    breaksFirst: positions[0]!.moveToLiquidationPct === null ? null : { coin: positions[0]!.coin, side: positions[0]!.side, liquidationPrice: positions[0]!.liquidationPrice, movePct: positions[0]!.moveToLiquidationPct },
+    breaksFirst: closest === undefined || closest.moveToLiquidationPct === null ? null : { coin: closest.coin, side: closest.side, liquidationPrice: closest.liquidationPrice, movePct: closest.moveToLiquidationPct },
     ifAllMarketsFall: first(-1),
     ifAllMarketsRise: first(1),
     pools: account.pools.filter((p) => p.holdings.length).map((p) => ({ name: p.name, positions: p.holdings.length, equityUsd: round(p.equityUsd, 2), maintenanceUsd: round(p.maintenanceUsd, 2), spareUsd: round(p.equityUsd - p.maintenanceUsd, 2) })),

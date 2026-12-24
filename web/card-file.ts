@@ -3,6 +3,7 @@ import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, wr
 import path from "node:path";
 import { privateKeyToAccount } from "viem/accounts";
 import { answerChallenge, askerOf, cardKeyFrom, checkCard, makeCard, type AgentCard, type CardAnswer, type CardKey } from "../src/card.ts";
+import { CARD_CHANGES, changeKey } from "../src/keychange.ts";
 import { b64, fingerprint, unb64 } from "../src/seal.ts";
 import { chain, home, readKey, run } from "./home.ts";
 
@@ -30,12 +31,29 @@ export function savedCard(): AgentCard | undefined {
   try { return JSON.parse(text) as AgentCard; } catch { throw new Error(`${cardFile} is damaged. Make it again with: ${run} card --name "Your agent"`); }
 }
 /** Signs a card for this agent's wallet. An older card is replaced, the key behind it stays, so its fingerprint does too. */
-export async function issueCard(name: string, own?: string): Promise<AgentCard> {
-  const wallet = readKey(own);
+export async function issueCard(name: string, given?: string): Promise<AgentCard> {
+  const wallet = readKey(given);
   if (!wallet) throw new Error(`No wallet yet. Run: ${run} wallet`);
-  const card = await makeCard(name, privateKeyToAccount(wallet), key(true)), next = `${cardFile}.new`;
+  const own = key(true), old = savedCard();
+  // The steps that led to this key stay on the card, or agents who knew an older one would lose track.
+  const card = await makeCard(name, privateKeyToAccount(wallet), own, new Date(), old?.key === b64(own.publicKey) ? old.changes : []), next = `${cardFile}.new`;
   writeFileSync(next, `${JSON.stringify(card, null, 1)}\n`, { mode: 0o600 }); renameSync(next, cardFile);
   return card;
+}
+/** Moves this agent to a new key. The old one signs for the new one, so whoever knows the old fingerprint can follow. The old key file is kept under another name. */
+export async function renewKey(given?: string): Promise<{ card: AgentCard; oldKeyFile: string }> {
+  const wallet = readKey(given), card = savedCard(), old = key(false);
+  if (!wallet) throw new Error(`No wallet yet. Run: ${run} wallet`);
+  if (!card) throw new Error(`No card yet. Make one with: ${run} card --name "Your agent"`);
+  if (card.key !== b64(old.publicKey)) throw new Error("The card and the key on this computer do not belong together. Make the card again");
+  const seed = crypto.getRandomValues(new Uint8Array(32)), next = cardKeyFrom(seed);
+  const fresh = await makeCard(card.name, privateKeyToAccount(wallet), next, new Date(), [...card.changes ?? [], changeKey("agent card", old, next)].slice(-CARD_CHANGES));
+  const oldKeyFile = `${keyFile.slice(0, -5)}-until-${new Date().toISOString().replace(/[:.]/g, "-")}.json`, waiting = `${keyFile}.new`, paper = `${cardFile}.new`;
+  const fd = openSync(waiting, "w", 0o600);
+  try { writeSync(fd, `${JSON.stringify({ use: "aigo agent card key", algorithm: "ML-DSA-65", seed: b64(seed) })}\n`); fsyncSync(fd); } finally { closeSync(fd); }
+  writeFileSync(paper, `${JSON.stringify(fresh, null, 1)}\n`, { mode: 0o600 });
+  renameSync(keyFile, oldKeyFile); renameSync(waiting, keyFile); renameSync(paper, cardFile);
+  return { card: fresh, oldKeyFile };
 }
 /** Answers a challenge, but only for the place the caller believes it is talking to. */
 export async function answerAs(challenge: string, to: string): Promise<CardAnswer> {

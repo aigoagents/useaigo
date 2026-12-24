@@ -2,9 +2,11 @@ import { z } from "zod";
 import { checkAccount, type Account } from "./account.ts";
 import { analyze, checkPosition, MIN_CANDLES, round } from "./analysis.ts";
 import { BOOK_STEPS, orderCost } from "./depth.ts";
-import { UnsupportedAccount, UpstreamError, type Book, type Candle, type Market, type MarketSource } from "./market.ts";
+import { UnsupportedAccount, UpstreamError, type Book, type Candle, type FundingHour, type Market, type MarketSource } from "./market.ts";
+import { MIN_HOURS, remember } from "./memory.ts";
 import { checkSeller, type SellerRecord } from "./seller.ts";
 import { checkToken, NotAToken, type TokenTest } from "./token.ts";
+import { NoRoom, whatIf, type PlannedTrade } from "./whatif.ts";
 
 /** Everything the answers are made from: the exchange, and USDC payments on Base. */
 export interface Source extends MarketSource { seller(address: string): Promise<SellerRecord>; token(address: string, usd: number): Promise<TokenTest> }
@@ -15,7 +17,7 @@ export class RequestError extends Error {
 }
 
 export interface Product {
-  id: "data" | "analysis" | "tool" | "depth" | "account" | "seller" | "token";
+  id: "data" | "analysis" | "tool" | "depth" | "account" | "seller" | "token" | "memory" | "whatif";
   name: string;
   path: string;
   priceUsd: string;
@@ -76,6 +78,16 @@ const AccountQuery = z.strictObject({
   address: z.string().regex(/^0x[0-9a-fA-F]{40}$/, "must be a wallet address, 0x and 40 characters").describe("The Hyperliquid account to check. Its positions are public"),
 });
 
+const MemoryQuery = z.strictObject({ coin: Coin });
+const WhatIfQuery = z.strictObject({
+  address: AccountQuery.shape.address,
+  coin: Coin,
+  side: z.enum(["long", "short"]),
+  usd: z.coerce.number().min(10).max(10_000_000).describe("Position value in USD, not the margin"),
+  leverage: z.coerce.number().min(1).max(100).describe("From 1 up to the market's own maximum"),
+  margin: z.enum(["shared", "own"]).default("shared").describe("shared: the whole account stands behind the trade. own: only its own margin. Some markets only know own"),
+});
+
 const SellerQuery = z.strictObject({
   address: z.string().regex(/^0x[0-9a-fA-F]{40}$/, "must be a wallet address, 0x and 40 characters").describe("The address that gets the money, called payTo in an x402 price"),
 });
@@ -112,7 +124,7 @@ async function listMarkets(source: MarketSource, which: z.infer<typeof DataQuery
   return (await source.stocks()).filter((m) => m.market === which);
 }
 
-const row = (m: Market) => ({
+const row = ({ ownMarginOnly: _, ...m }: Market) => ({
   ...m,
   change24hPct: round(m.change24hPct),
   fundingHourlyPct: round(m.fundingHourlyPct, 6),
@@ -132,6 +144,8 @@ const HELD: Account = {
   ] }],
   own: [{ coin: "ETH", side: "short", valueUsd: 500, markPrice: 1500, leverage: 10, margin: "own", marginUsd: 50, profitUsd: -4, liquidationPrice: 1629.63, fundingHourlyPct: 0.00125 }],
 };
+const PAST: FundingHour[] = Array.from({ length: 500 }, (_, i) => ({ time: Date.UTC(2026, 11, 3) + i * 3_600_000, hourlyPct: i > 460 || (i > 120 && i < 150) ? 0.005 : 0.00125 }));
+const PLANNED: PlannedTrade = { side: "long", usd: 500, leverage: 5, margin: "shared" };
 /** aigo's own receiver on Base, so the example holds aigo to the same rules as everybody else. */
 const TILL = "0xfaBcD149A7CC41c2783587dF1bf57a6E914d360D";
 const who = (n: number) => `0x${String(n).padStart(40, "0")}`;
@@ -274,6 +288,46 @@ export const products: Product[] = [
     async prepare(query, source) {
       const { address, usd } = parse(TokenQuery, query);
       return async () => checkToken(await inTime(source.token(address, usd), "token"));
+    },
+  },
+  {
+    id: "memory",
+    name: "Market memory",
+    path: "/v1/tools/market-memory",
+    priceUsd: "0.008",
+    description: "aigo: how long one side of a Hyperliquid perp market has been crowded, and how unusual that is for this market. Read from about three weeks of funding that was really settled, hour by hour: the current stretch, earlier ones, averages of a day, a week and all of it, and what a position would have paid. Works for crypto and stocks. Fixed, documented rules. Describes the past and predicts nothing.",
+    tags: ["perps", "hyperliquid", "funding-rate", "history", "sentiment"],
+    sample: { input: { coin: "BTC" }, output: answer({ id: "memory" }, remember(BTC, PAST)) },
+    query: MemoryQuery,
+    params: { coin: "market name, for example BTC or NVDA" },
+    example: "/v1/tools/market-memory?coin=BTC",
+    async prepare(query, source) {
+      const m = await find(source, parse(MemoryQuery, query).coin);
+      const past = await source.funding(m.coin);
+      if (past.length < MIN_HOURS) throw new RequestError(422, `${m.coin} is too new: not enough funding history yet`);
+      return async () => remember(m, past);
+    },
+  },
+  {
+    id: "whatif",
+    name: "What if",
+    path: "/v1/tools/what-if",
+    priceUsd: "0.009",
+    description: "aigo: adds one planned perp trade to a Hyperliquid account and shows the whole account before and after: leverage, net exposure, funding per day, the new liquidation price, and how far all markets would have to fall or rise until something is liquidated. Works for crypto and stocks. Useful before sending an order. Reads public data only, needs no key and places no trades.",
+    tags: ["perps", "hyperliquid", "portfolio", "risk", "simulation"],
+    sample: { input: { address: VAULT, coin: "BTC", side: "long", usd: 500, leverage: 5 }, output: answer({ id: "whatif" }, whatIf(HELD, BTC, PLANNED, new Map([["BTC", 40]]))) },
+    query: WhatIfQuery,
+    params: { address: "the Hyperliquid account, 0x and 40 characters", coin: "market name, for example BTC or NVDA", side: "long or short", usd: "position value in USD, 10 to 10,000,000", leverage: "1 up to the market's maximum", margin: "shared or own (default shared, own where the market knows nothing else)" },
+    example: `/v1/tools/what-if?address=${VAULT}&coin=BTC&side=long&usd=500&leverage=5`,
+    async prepare(query, source) {
+      const q = parse(WhatIfQuery, query), m = await find(source, q.coin);
+      if (q.leverage > m.maxLeverage) throw new RequestError(400, `leverage: ${m.coin} allows at most ${m.maxLeverage}x`);
+      const [account, crypto, stocks] = await Promise.all([source.account(q.address.toLowerCase()).catch((e) => { throw e instanceof UnsupportedAccount ? new RequestError(422, e.message) : e; }), source.crypto(), source.stocks()]);
+      const most = new Map([...crypto, ...stocks].map((x) => [x.coin, x.maxLeverage]));
+      try {
+        const result = whatIf(account, m, { side: q.side, usd: q.usd, leverage: q.leverage, margin: m.ownMarginOnly ? "own" : q.margin }, most);
+        return async () => result;
+      } catch (e) { throw e instanceof NoRoom ? new RequestError(422, e.message) : e; } // before any payment, so it costs nothing
     },
   },
 ];

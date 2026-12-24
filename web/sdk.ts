@@ -7,7 +7,9 @@ import { privateKeyToAccount } from "viem/accounts";
 import { findShops as searchCatalogs } from "../src/find.ts";
 import { CHAINS } from "../src/network.ts";
 import { openTill } from "../src/till.ts";
-import { answerAs, issueCard, savedCard } from "./card-file.ts";
+import { CAREFUL, Rules } from "./guard-rules.ts";
+import { Plan, readPast, rehearse as runPlan } from "./rehearse.ts";
+import { answerAs, issueCard, renewKey, savedCard } from "./card-file.ts";
 import { chain, home, limits as readLimits, readKey, run, seal, site } from "./home.ts";
 
 export type MarketGroup = "crypto" | "stocks" | "indices";
@@ -155,6 +157,68 @@ export interface TokenCheck {
   notes: string[];
   method: string;
 }
+/** How long one side has been crowded, from funding that was really settled. */
+export interface MarketMemory {
+  coin: string; market: MarketGroup;
+  /** The last settled hour, as a yearly rate. */
+  fundingAnnualPct: number;
+  /** What is building up for the next hour. */
+  nextFundingAnnualPct: number;
+  /** null when neither side pays 30% a year or more. `sinceBefore`: it began before this history. */
+  crowded: { side: "longs" | "shorts"; hours: number; since: string; sinceBefore: boolean } | null;
+  samePayer: { side: "longs" | "shorts" | "nobody"; hours: number };
+  /** Where the rate stands in this market's own history: 100 is its highest, 0 its lowest. */
+  rank: number;
+  averageAnnualPct: { day: number; week: number; all: number };
+  crowdedShareOfTimePct: { longs: number; shorts: number };
+  earlierStretches: { count: number; typicalHours: number | null; longestHours: number | null };
+  /** What a $1,000 long would have paid. Below zero it was paid. */
+  longCostPer1000Usd: { day: number; week: number; all: number };
+  hoursRead: number; readFrom: string; readTo: string;
+  notes: string[];
+  method: string;
+}
+type AccountShort = Pick<AccountCheck, "equityUsd" | "longUsd" | "shortUsd" | "netUsd" | "totalLeverage" | "fundingPerDayUsd" | "positionCount" | "breaksFirst" | "ifAllMarketsFall" | "ifAllMarketsRise">;
+/** An account before and after one planned trade. Nothing is sent. */
+export interface WhatIf {
+  trade: { coin: string; market: MarketGroup; side: "long" | "short"; usd: number; leverage: number; margin: "shared" | "own"; price: number; openingFeeUsd: number };
+  /** The position on that market afterwards. null when the trade closes it. */
+  position: { side: "long" | "short"; valueUsd: number; marginUsd: number; liquidationPrice: number | null; moveToLiquidationPct: number | null } | null;
+  freeMarginAfterUsd: number;
+  before: AccountShort;
+  after: AccountShort;
+  notes: string[];
+  assumptions: string;
+}
+/** One plan, run through Guard's rules over past prices. */
+export interface RehearsalPlan {
+  coin: string; side: "long" | "short";
+  /** Position value, not the margin. */
+  usd: number; leverage: number;
+  /** In percent away from the entry price. */
+  stopPct: number; targetPct?: number;
+  /** Default 24. */
+  holdHours?: number;
+  /** 3 to 90, default 30. */
+  days?: number;
+}
+export interface GuardRules { markets: string[]; maxPositionUsd: number; maxTotalUsd: number; maxLeverage: number; maxLossPerTradeUsd: number; maxLossPerDayUsd: number; maxTradesPerDay: number; askAboveUsd: number }
+export interface Rehearsal {
+  coin: string; from: string; to: string;
+  asked: number; trades: number; refused: { why: string; times: number }[];
+  /** After fees and funding. */
+  resultUsd: number; feesUsd: number; fundingUsd: number;
+  wins: number; losses: number; ended: { stop: number; target: number; time: number };
+  worstDayUsd: number; deepestFallUsd: number; mostLossesInARow: number;
+  lastTrades: { openedAt: string; closedAt: string; entry: number; exit: number; end: "stop" | "target" | "time"; resultUsd: number }[];
+  notes: string[]; method: string;
+}
+/** Free, needs no wallet. How a plan would have done under Guard's rules on real past prices from Hyperliquid. Default: Guard's careful rules, with this market allowed. The past does not say what comes next. */
+export async function rehearse(plan: RehearsalPlan, rules?: Partial<GuardRules>): Promise<Rehearsal> {
+  const p = Plan.parse(plan), past = await readPast(p);
+  return runPlan(p, past, Rules.parse({ ...CAREFUL, markets: [past.perp.name], ...rules }));
+}
+
 /** aigo's signature under what it delivered, to whom and when. Check one at useaigo.com/proof. */
 export interface Receipt {
   format: string;
@@ -165,10 +229,10 @@ export interface Receipt {
 export type Paid<T> = T & { product: string; asOf: string; notice: string; paid: { transaction: string | undefined; receipt: Receipt | undefined; /** Set when tickets paid instead of the wallet. */ tickets?: number } };
 
 /** Who an agent is: a name of its own choice, the wallet it pays from, and an ML-DSA-65 key. The wallet and the key both sign it. */
-export interface AgentCard { type: "aigo agent card v1"; name: string; wallet: string; algorithm: "ML-DSA-65"; key: string; issuedAt: string; walletSignature: string; keySignature: string }
+export interface AgentCard { type: "aigo agent card v1"; name: string; wallet: string; algorithm: "ML-DSA-65"; key: string; issuedAt: string; walletSignature: string; keySignature: string; /** Signed steps from older keys to this one. */ changes?: { type: "aigo key change v1"; use: "aigo identity" | "agent card"; from: string; to: string; oldSignature: string; newSignature: string }[] }
 export interface CardAnswer { type: "aigo card answer v1"; card: AgentCard; challenge: string; at: string; signature: string }
 /** What the signatures cover. Keep `fingerprint` to recognise the same agent next time. */
-export interface CheckedCard { name: string; wallet: string; fingerprint: string; issuedAt: string }
+export interface CheckedCard { name: string; wallet: string; fingerprint: string; issuedAt: string; /** The older fingerprint you asked for, when that key signed the change to this one. */ movedFrom?: string }
 /** Free, offline. Throws when a signature is wrong, or when the key is not the `fingerprint` you expect. A copied card passes too: use a challenge to know who you talk to. */
 export const checkCard: (card: unknown, fingerprint?: string) => Promise<CheckedCard> = cards.checkCard;
 /** For shops and agents that want to know who is asking. `host` is your own address. Keep the challenge, and accept it once. */
@@ -270,6 +334,10 @@ export interface Aigo {
   sellerCheck(query: { address: string }): Promise<Paid<SellerCheck>>;
   /** $0.007. Buys and sells a token on Base in a simulation, to see how much comes back. No real money moves. Default size $50. */
   tokenCheck(query: { address: string; usd?: number }): Promise<Paid<TokenCheck>>;
+  /** $0.008. How long one side of a market has been crowded, and how unusual that is. */
+  marketMemory(query: { coin: string }): Promise<Paid<MarketMemory>>;
+  /** $0.009. A Hyperliquid account before and after a trade you only plan. */
+  whatIf(query: { address: string; coin: string; side: "long" | "short"; usd: number; leverage: number; margin?: "shared" | "own" }): Promise<Paid<WhatIf>>;
   /** $0.02 for 20 tickets. Later answers use them up, $0.001 each, and aigo cannot tell which wallet bought them. */
   buyTickets(): Promise<{ bought: number; left: number; transaction: string | undefined }>;
   /** Free. Tickets on this computer that are not used yet. */
@@ -280,6 +348,8 @@ export interface Aigo {
   shops(): string[];
   /** Free. This agent's card, or undefined. With a name it signs a new one. The key, and so the fingerprint, stays the same. */
   card(name?: string): Promise<AgentCard | undefined>;
+  /** Free. Moves this agent to a new key. The old key signs for the new one, so whoever knows the old fingerprint can follow. */
+  renewKey(): Promise<AgentCard>;
   /** Free. Proves to `host` that this agent holds its card's key. It shows the wallet. Throws when the challenge came from another host. */
   answerChallenge(challenge: string, host: string): Promise<CardAnswer>;
   /** Free. What this computer has booked today, at aigo and elsewhere, such as "$0.017". */
@@ -313,6 +383,8 @@ export function createAigo(options: AigoOptions = {}): Aigo {
     accountCheck: (query) => buy("/v1/tools/account-check", query),
     sellerCheck: (query) => buy("/v1/tools/seller-check", query),
     tokenCheck: (query) => buy("/v1/tools/token-check", query),
+    marketMemory: (query) => buy("/v1/tools/market-memory", query),
+    whatIf: (query) => buy("/v1/tools/what-if", query),
     buyTickets: () => buyer(true).buyTickets(),
     ticketsLeft: () => purseOf(limits).left(),
     async pay(url, { method, body, maxUsd } = {}) {
@@ -325,6 +397,7 @@ export function createAigo(options: AigoOptions = {}): Aigo {
     },
     shops: () => shopsOf(limits).all().map((s) => s.origin),
     card: async (name) => (name === undefined ? savedCard() : issueCard(name, options.privateKey)),
+    renewKey: async () => (await renewKey(options.privateKey)).card,
     answerChallenge: answerAs,
     spentToday: () => unitsToUsd(spentToday(limits.ledgerFile)),
   };

@@ -30,6 +30,16 @@ On Windows, write `cmd /c npx` in place of `npx`. For other apps, the SDK and al
 | Position check: liquidation price, daily funding | $0.002 |
 | Order cost: what an order of your size costs to fill | $0.003 |
 | Account check: all open positions together, and what breaks first | $0.004 |
+| Seller check: who really pays an x402 seller | $0.006 |
+| Token check: can a token on Base be sold again | $0.007 |
+| Market memory: how long one side has been crowded | $0.008 |
+| What if: an account before and after a planned trade | $0.009 |
+
+Free, with no wallet: rehearse a plan under your own Guard rules on past prices.
+
+```sh
+npx useaigo rehearse BTC --side long --usd 25 --leverage 2 --stop 2 --target 4
+```
 
 ## Find a seller, or be one
 
@@ -64,6 +74,7 @@ Every question is closed on your computer before it leaves, without any setting.
 | Signature on each answer | ML-DSA-65 | `src/seal.ts` |
 | Second signature on each line of Guard's record | ML-DSA-65, next to the trading key's own | `web/record-check.ts` |
 | Agent card: a name, the wallet and the agent's own key | ML-DSA-65, next to the wallet's signature | `src/card.ts` |
+| A key that changes: the old one signs for the new one | ML-DSA-65, both keys sign | `src/keychange.ts` |
 
 The agent checks the signature before it trusts an answer. If sealing fails, it stops and never sends the question open.
 
@@ -99,7 +110,9 @@ You can see what each side learns at [useaigo.com/sealed](https://useaigo.com/se
 | Who decides about a trade in Guard? | `web/guard-rules.ts`, `web/guard.ts` |
 | How are orders sent to Hyperliquid? | `web/orders.ts`, `web/desk.ts` |
 | How is Guard's record signed, with both signatures? | `web/record.ts`, `web/record-check.ts` |
-| How are the record and receipts checked? | `web/record-check.ts`, `web/receipt-check.ts` |
+| How are the record and receipts checked? | `web/record-check.ts`, `src/receipt-check.ts` |
+| How are market memory and what if worked out? | `src/memory.ts`, `src/whatif.ts` |
+| How does the rehearsal count? | `web/rehearse.ts` |
 | How does an agent show who it is? | `src/card.ts`, `web/card-file.ts` |
 | How is a seller checked? | `src/seller.ts` |
 | How are sellers found, and their texts cleaned? | `src/find.ts` |

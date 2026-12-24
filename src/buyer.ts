@@ -1,4 +1,4 @@
-import { appendFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { decodePaymentResponseHeader, wrapFetchWithPayment, x402Client } from "@x402/fetch";
 import { ExactEvmScheme } from "@x402/evm/exact/client";
@@ -6,7 +6,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { reserve, unitsToUsd, usdToUnits, type Limits } from "./budget.ts";
 import { products, sealedPath } from "./products.ts";
 import { Purse } from "./purse.ts";
-import { answerIsSigned, checkKeys, sealFor, type Keys, type SignedKeys } from "./seal.ts";
+import { answerIsSigned, checkKeys, fingerprint, sealFor, type Keys, type SignedKeys } from "./seal.ts";
 import { blindPack, PACK, type Marked, type Ticket } from "./tickets.ts";
 
 const beside = (limits: Pick<Limits, "ledgerFile">, name: string) => path.join(path.dirname(limits.ledgerFile), name);
@@ -56,12 +56,15 @@ export function createBuyer(baseUrl: string, privateKey: `0x${string}` | undefin
   const wallet = () => { if (!privateKey) throw new Error("This agent has no wallet to pay with"); };
 
   async function keysOf(identity: string, fresh = false): Promise<{ identity: string; keys: Keys }> {
-    const id = `${origin} ${identity}`, known = seen.get(id);
+    const id = `${origin} ${identity} ${limits.ledgerFile}`, known = seen.get(id);
     // An hour to spare, so a key does not run out on the way.
     if (known && !fresh && Date.parse(known.keys.seal.expires) - Date.now() > 3_600_000) return known;
     const res = await fetch(new URL("/v1/keys", origin), inTime());
     if (!res.ok) throw new Error(`/v1/keys answered ${res.status}`);
-    const signed = await res.json() as SignedKeys, now = { identity: signed.identity, keys: await checkKeys(signed, identity) };
+    // Once aigo has moved to a new key, the old one is not enough any more, even for whoever got hold of it.
+    const file = beside(limits, "aigo-key.json"), newest = (() => { try { const k = JSON.parse(readFileSync(file, "utf8")) as { from?: string; to?: string }; return k.from === identity && /^[0-9a-f]{64}$/.test(k.to ?? "") ? k.to! : identity; } catch { return identity; } })();
+    const signed = await res.json() as SignedKeys, now = { identity: signed.identity, keys: await checkKeys(signed, newest) }, print = await fingerprint(signed.identity);
+    if (print !== newest) try { writeFileSync(file, `${JSON.stringify({ from: identity, to: print })}\n`, { mode: 0o600 }); log("aigo moved to a new key, signed by the old one"); } catch { log("aigo's new key could not be saved"); }
     seen.set(id, now);
     return now;
   }
