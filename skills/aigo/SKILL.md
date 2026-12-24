@@ -19,7 +19,17 @@ Answers cost real money, a cent or less each, paid from a small wallet on the us
 | 20 private tickets that pay for later answers | `aigo_buy_tickets` | $0.02 |
 | Wallet address, tickets left, spent today, limits | `aigo_budget` | free |
 | Which other shops are approved, and what a page there costs | `aigo_shops` | free |
+| Other sellers for something aigo does not have | `aigo_find` | free |
 | An answer from another approved x402 shop | `aigo_shop_buy` | set by the shop |
+| What this agent sold through its own coin box | `aigo_sales` | free |
+
+## Three more guides
+
+Read one when the task calls for it. They are installed next to this one, or at these addresses:
+
+- Find and pay another online service: https://useaigo.com/.well-known/agent-skills/aigo-find/SKILL.md
+- Get the user's own program or agent paid: https://useaigo.com/.well-known/agent-skills/aigo-sell/SKILL.md
+- Look at a seller, a token or another agent before trusting it: https://useaigo.com/.well-known/agent-skills/aigo-check/SKILL.md
 
 ## If the tools are missing
 
@@ -29,7 +39,7 @@ Ask the user before setting anything up. It needs Node 24 or newer.
 2. Claude Code: `claude mcp add aigo -- npx -y useaigo mcp`. On Windows: `claude mcp add aigo -- cmd /c npx -y useaigo mcp`. Other apps: command `npx`, arguments `-y useaigo mcp`.
 3. Restart the app.
 
-No wallet and nothing installed: the MCP address https://useaigo.com/mcp has free versions of the token, seller and card checks. It cannot pay for anything.
+No wallet and nothing installed: the MCP address https://useaigo.com/mcp has a search for sellers and free versions of the token, seller and card checks. It cannot pay for anything.
 
 Without MCP, `npx useaigo prices` shows the prices for free, and `npx useaigo run --coin ETH --side long --leverage 3 --margin 100` buys an analysis and a position check for $0.012.
 

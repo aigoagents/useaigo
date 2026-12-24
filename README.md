@@ -31,6 +31,28 @@ On Windows, write `cmd /c npx` in place of `npx`. For other apps, the SDK and al
 | Order cost: what an order of your size costs to fill | $0.003 |
 | Account check: all open positions together, and what breaks first | $0.004 |
 
+## Find a seller, or be one
+
+```sh
+npx useaigo find "weather forecast" --max 0.01   # free search over the public x402 catalogs
+npx useaigo sell http://localhost:3000/translate --price 0.01 --about "Translates a text into English" --test
+```
+
+`sell` puts an x402 coin box in front of any program of yours. Buyers pay your wallet directly, only for answers that worked, and aigo takes nothing. `--test` uses Base Sepolia. If npm does not know these commands yet, download [aigo-agent.mjs](https://useaigo.com/aigo-agent.mjs), which always has the newest version. [How it works](https://useaigo.com/docs#sell)
+
+## Skills for agents
+
+```sh
+npx skills add aigoagents/useaigo
+```
+
+| Skill | What it teaches an agent |
+|---|---|
+| [aigo](skills/aigo/SKILL.md) | aigo's own answers, and the rules about money |
+| [aigo-find](skills/aigo-find/SKILL.md) | Find an online service, get the owner's yes, pay for one answer |
+| [aigo-sell](skills/aigo-sell/SKILL.md) | Put a price on a program and open it to other agents |
+| [aigo-check](skills/aigo-check/SKILL.md) | Look at a seller, a token or another agent first |
+
 ## Post-quantum sealed questions
 
 Every question is closed on your computer before it leaves, without any setting. The payment service sees which kind of answer you bought, not the market or the numbers you asked about.
@@ -73,12 +95,15 @@ You can see what each side learns at [useaigo.com/sealed](https://useaigo.com/se
 | How are questions sealed and answers signed? | `src/seal.ts` |
 | How do private tickets work? | `src/tickets.ts`, `src/purse.ts` |
 | Which tools does an AI get? | `web/mcp.ts` |
+| What do the skills tell an agent? | `skills/` |
 | Who decides about a trade in Guard? | `web/guard-rules.ts`, `web/guard.ts` |
 | How are orders sent to Hyperliquid? | `web/orders.ts`, `web/desk.ts` |
 | How is Guard's record signed, with both signatures? | `web/record.ts`, `web/record-check.ts` |
 | How are the record and receipts checked? | `web/record-check.ts`, `web/receipt-check.ts` |
 | How does an agent show who it is? | `src/card.ts`, `web/card-file.ts` |
 | How is a seller checked? | `src/seller.ts` |
+| How are sellers found, and their texts cleaned? | `src/find.ts` |
+| How does the coin box take a payment? | `src/till.ts` |
 | How is a token bought and sold without real money? | `src/token.ts` |
 | How does Guard see that two accounts are tied? | `web/footprint.ts` for Hyperliquid, `src/origin.ts` and `src/funding.ts` for Base |
 

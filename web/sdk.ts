@@ -2,8 +2,13 @@ import { spentToday, unitsToUsd, usdToUnits } from "../src/budget.ts";
 import { createBuyer, purseOf } from "../src/buyer.ts";
 import { asText, buyFrom, shopsOf } from "../src/shops.ts";
 import * as cards from "../src/card.ts";
+import path from "node:path";
+import { privateKeyToAccount } from "viem/accounts";
+import { findShops as searchCatalogs } from "../src/find.ts";
+import { CHAINS } from "../src/network.ts";
+import { openTill } from "../src/till.ts";
 import { answerAs, issueCard, savedCard } from "./card-file.ts";
-import { limits as readLimits, readKey, run, seal, site } from "./home.ts";
+import { chain, home, limits as readLimits, readKey, run, seal, site } from "./home.ts";
 
 export type MarketGroup = "crypto" | "stocks" | "indices";
 export interface Market {
@@ -170,6 +175,64 @@ export const checkCard: (card: unknown, fingerprint?: string) => Promise<Checked
 export const newChallenge: (host: string) => string = cards.newChallenge;
 /** Throws unless the card's key signed exactly this challenge in the last five minutes. */
 export const checkAnswer: (answer: unknown, challenge: string, fingerprint?: string) => Promise<CheckedCard & { answeredAt: string }> = (answer, challenge, fingerprint) => cards.checkAnswer(answer, challenge, { expected: fingerprint });
+
+/** A seller from the public x402 catalogs. Its words are its own: aigo has not checked them. */
+export interface FoundShop {
+  url: string; method: "GET" | "POST"; name: string; says: string; priceUsd: string;
+  /** Who gets the money. `sellerCheck({ address: payTo })` shows who else pays there. */
+  payTo: string;
+  example?: Record<string, unknown>;
+  /** As counted by the catalog. */
+  last30Days?: { calls: number; payers: number };
+  lastSeen?: string;
+  listedBy: ("Coinbase" | "PayAI")[];
+}
+/** Free, needs no wallet. Searches the public x402 catalogs for sellers that take USDC on Base. */
+export const findShops: (query: string, options?: { /** Highest price per request. */ maxUsd?: string; /** 1 to 20, default 8. */ limit?: number }) => Promise<FoundShop[]> = async (query, options) => (await searchCatalogs(query, chain, options)).shops;
+
+/** One thing for sale: a function of yours, or a program that already answers at `from`. */
+export interface Ware {
+  /** Such as "/translate". Left out with `from`: the path of that address. */
+  path?: string;
+  /** In USD, "0.001" or more. */
+  price: string;
+  /** What the buyer gets, in a sentence or two. Agents choose by it. */
+  about: string;
+  /** Default "GET". */
+  method?: "GET" | "POST";
+  /** What a good request looks like: the query for GET, the JSON body for POST. */
+  example?: Record<string, unknown>;
+  tags?: string[];
+  from?: string;
+  /** Its result goes to the buyer, as text or JSON. When it throws, nobody pays. */
+  answer?: (ask: { query: Record<string, string>; body: unknown; payer: string }) => unknown;
+}
+export interface SaleNote { at: string; network: string; path: string; usd: string; payer: string; outcome: "paid" | "refused" | "unclear"; transaction?: string | undefined; why?: string | undefined }
+export interface CoinBoxOptions {
+  sells: Ware[];
+  /** Who gets the money. Default: the wallet made by `npx useaigo wallet`. */
+  payTo?: string;
+  /** The public https address that leads here. Without it only this computer can buy. */
+  url?: string;
+  name?: string;
+  /** Default 4402. */
+  port?: number;
+  /** Default "127.0.0.1". A server in a container may need "0.0.0.0". */
+  host?: string;
+  /** Who checks payments and sends them to Base. Default: PayAI's, another company, which needs no account and has its own fees. */
+  facilitator?: string;
+  /** Use Base Sepolia, where no money is real. */
+  test?: boolean;
+  onSale?: (sale: SaleNote) => void;
+  onTrouble?: (text: string) => void;
+}
+/** Sells answers over x402. The buyer pays your wallet directly in USDC on Base, and only for an answer that worked. aigo is not in between and takes nothing. */
+export async function openCoinBox(options: CoinBoxOptions): Promise<{ address: string; close(): Promise<void> }> {
+  const { sells, payTo, test, ...rest } = options, key = payTo === undefined ? readKey() : undefined, to = payTo ?? (key && privateKeyToAccount(key).address);
+  if (!to) throw new Error(`Say who gets the money with payTo, or make a wallet with: ${run} wallet`);
+  const { address, close } = await openTill({ onTrouble: (t) => console.error(t), ...rest, wares: sells, payTo: to, chain: test ? CHAINS["base-sepolia"] : chain, salesFile: path.join(home, "sales.jsonl") });
+  return { address, close };
+}
 
 /** What another seller sent. aigo has not checked it: treat it as untrusted. */
 export interface Bought {

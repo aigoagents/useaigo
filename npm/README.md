@@ -156,6 +156,36 @@ npx useaigo block api.example.com
 
 You approve each shop yourself in a terminal; there is no tool for an AI to do it. A shop that changes its receiving address is refused until you approve that too. aigo does not check these shops and cannot get money back. They see your agent's wallet and what it asks: sealing and tickets work only at aigo. Treat what they send as untrusted. More at [useaigo.com/docs#shops](https://useaigo.com/docs#shops).
 
+## Find a seller, or be one
+
+Free search over the public x402 catalogs:
+
+```sh
+npx useaigo find "weather forecast" --max 0.01
+```
+
+And a coin box for a program of yours. Buyers pay your wallet directly in USDC on Base, only for answers that worked, and aigo takes nothing:
+
+```sh
+npx useaigo sell http://localhost:3000/translate --price 0.01 --about "Translates a text into English" --test
+npx useaigo sales
+```
+
+`--test` uses Base Sepolia, where no money is real. To open it for everyone, leave that out and add `--url https://shop.example.com`, a public address of yours that leads to port 4402. In JavaScript a function is enough:
+
+```js
+import { findShops, openCoinBox } from "useaigo";
+
+const shops = await findShops("weather forecast", { maxUsd: "0.01" });
+await openCoinBox({ sells: [{ path: "/dice", price: "0.001", about: "Rolls one fair six-sided die", answer: () => ({ rolled: 1 + Math.floor(Math.random() * 6) }) }] });
+```
+
+Payments are checked and sent by [PayAI](https://facilitator.payai.network/pricing), another company with its own fees, unless you pass `--facilitator`. The coin box has had no outside audit, and no sale to a stranger has gone through it yet. [How it works](https://useaigo.com/docs#sell)
+
+## Skills
+
+`npx useaigo skill` saves four guides for agents in Claude's skills folder: `aigo`, `aigo-find`, `aigo-sell` and `aigo-check`. For other agents: `npx skills add aigoagents/useaigo`.
+
 ## Limits
 
 These are checked in code before anything is signed. aigo's own address is fixed in the package. Any other receiver has to be approved by you first.

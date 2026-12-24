@@ -17,7 +17,10 @@ import hanken from "@fontsource-variable/hanken-grotesk/files/hanken-grotesk-lat
 import newsreader from "@fontsource-variable/newsreader/files/newsreader-latin-wght-normal.woff2";
 import newsreaderItalic from "@fontsource-variable/newsreader/files/newsreader-latin-wght-italic.woff2";
 import guardPage from "./guard.html";
-import skillText from "./SKILL.md";
+import { skills } from "./skills.ts";
+import { findShops } from "../src/find.ts";
+import { FACILITATOR, openTill, readSales, sumSales, type Ware } from "../src/till.ts";
+import { CHAINS } from "../src/network.ts";
 import { CAREFUL, Rules } from "./guard-rules.ts";
 import { guardServer, newToken } from "./guard-server.ts";
 import { Guard } from "./guard.ts";
@@ -44,6 +47,16 @@ Pays in ${chain.currency} on ${chain.name}${chain.live ? ". This is real money" 
   ${run} shops      list the approved shops and the last purchases
   ${run} block <shop>      take an approval back
 
+Find other sellers, and be one. Searching is free. A sale goes from the buyer straight to your wallet, and aigo takes nothing.
+
+  ${run} find "weather forecast"   search the public x402 catalogs. Also: --max 0.01, --limit 5
+  ${run} sell http://localhost:3000/translate --price 0.01 --about "Translates text into English"
+      puts a coin box in front of a program of yours. Also:
+      --url https://shop.example.com   its public address      --to 0x...   another wallet than this agent's
+      --method POST, --example '{"text":"hola"}'   what buyers send      --name "My shop"      --port 4402
+      --file shop.json   several things at once      --test   try it on Base Sepolia, no real money
+  ${run} sales      what your coin box sold
+
 Who is this agent? A card ties a name, the wallet and a post-quantum key together. Free, and nothing is sent anywhere.
 
   ${run} card --name "My agent"   make this agent's card. Without --name it shows the card
@@ -52,7 +65,7 @@ Who is this agent? A card ties a name, the wallet and a post-quantum key togethe
   ${run} card answer <challenge> --to shop.example.com   prove that you hold the card's key now
 
   ${run} mcp        for AI apps: lets Claude and others buy through this agent
-  ${run} skill      save a guide to aigo in Claude's skills folder
+  ${run} skill      save the four aigo skills in Claude's skills folder
 
 aigo Guard: let an AI trade on Hyperliquid inside your rules. Real money, invited wallets only.
 
@@ -289,18 +302,76 @@ async function card(rest: string[], v: { name?: string | undefined; key?: string
   } else throw new Error(`Unknown: card ${what}. Run it with --help`);
 }
 
+async function find(words: string, max?: string, limit?: string) {
+  const { shops, silent } = await findShops(words, chain, { maxUsd: max, limit: limit === undefined ? 8 : Number(limit) });
+  if (!shops.length) console.log("Nothing found that can be paid from here. Try other words.");
+  for (const s of shops) {
+    console.log(`$${s.priceUsd}  ${s.name}\n  ${s.method} ${s.url}\n  ${s.says}${s.example ? `\n  Takes, for example: ${JSON.stringify(s.example)}` : ""}`);
+    console.log(`  Paid to ${s.payTo}${s.last30Days ? `. The catalog counted ${s.last30Days.calls.toLocaleString("en-US")} calls from ${s.last30Days.payers.toLocaleString("en-US")} payers in 30 days` : ""}\n`);
+  }
+  if (silent.length) console.log(`${silent.join(" and ")} did not answer, so this list is shorter than usual.`);
+  if (shops.length) console.log(`The sellers wrote these texts themselves, and aigo has not checked them. Before you pay one:\n  ${run} check <address>   who really pays it\n  ${run} allow <address>   approve it`);
+}
+
+interface SellFlags { price?: string | undefined; about?: string | undefined; example?: string | undefined; url?: string | undefined; to?: string | undefined; name?: string | undefined; port?: string | undefined; host?: string | undefined; method?: string | undefined; facilitator?: string | undefined; file?: string | undefined; test?: boolean | undefined }
+const salesFile = path.join(home, "sales.jsonl");
+async function sell(from: string | undefined, v: SellFlags) {
+  let wares: Ware[], shop: { name?: string; url?: string; to?: string } = {};
+  if (v.file) {
+    if (from) throw new Error("Name one program, or a file with --file, not both");
+    try { ({ sells: wares, ...shop } = JSON.parse(readFileSync(v.file, "utf8")) as { sells: Ware[]; name?: string; url?: string; to?: string }); } catch { throw new Error(`${v.file} is missing or is not JSON`); }
+    if (!Array.isArray(wares)) throw new Error(`${v.file} needs a list called "sells"`);
+  } else {
+    if (!from || !v.price || !v.about) throw new Error(`Name the program, a price and what it does: ${run} sell http://localhost:3000/translate --price 0.01 --about "Translates text into English"`);
+    let example: Record<string, unknown> | undefined;
+    if (v.example) try { example = JSON.parse(v.example); } catch { throw new Error("--example is not JSON"); }
+    wares = [{ from, price: v.price, about: v.about, example, method: v.method?.toUpperCase() as Ware["method"] }];
+  }
+  const on = v.test ? CHAINS["base-sepolia"] : chain, key = readKey(), payTo = v.to ?? shop.to ?? (key && privateKeyToAccount(key).address), url = v.url ?? shop.url;
+  if (!payTo) throw new Error(`Say where the money goes with --to 0x..., or make a wallet first: ${run} wallet`);
+  const port = v.port === undefined ? undefined : Number(v.port);
+  if (port !== undefined && !(Number.isInteger(port) && port > 0 && port < 65536)) throw new Error("--port is a number from 1 to 65535");
+  const time = () => new Date().toTimeString().slice(0, 8);
+  const till = await openTill({
+    wares, payTo, chain: on, url, name: v.name ?? shop.name, port, host: v.host, facilitator: v.facilitator, salesFile,
+    onSale: (s) => console.log(`${time()}  ${s.outcome === "paid" ? `Sold ${s.path} for ${s.usd} to ${s.payer}` : `${s.path}: ${s.outcome}, ${s.why}`}${s.transaction ? `\n          ${on.explorer}/tx/${s.transaction}` : ""}`),
+    onTrouble: (t) => console.error(`${time()}  ${t}`),
+  });
+  const base = url?.replace(/\/$/, "") ?? till.address;
+  console.log(`Your coin box is open${on.live ? "" : `, on ${on.name}. No real money`}.\n`);
+  for (const w of till.wares) console.log(`  ${w.usd}  ${w.method} ${base}${w.path}`);
+  console.log(`\nMoney goes to ${payTo}, straight from the buyer. aigo is not in between.`);
+  console.log(`${new URL(v.facilitator ?? FACILITATOR).host} checks each payment and sends it to ${on.name}. It is another company, with its own fees and limits.${v.facilitator ? "" : ` See ${FACILITATOR}/pricing`}`);
+  if (!url) console.log("Only this computer can reach it now. Put it behind a public https address and add --url with that address.");
+  else {
+    const seen = await fetch(new URL("/", url), { signal: AbortSignal.timeout(10_000), redirect: "error" }).then((r) => r.json() as Promise<{ payment?: { payTo?: string } }>, () => undefined).catch(() => undefined);
+    console.log(seen?.payment?.payTo === payTo ? "The public address works." : `Nothing answers at ${url} yet. It has to lead to ${till.address}`);
+  }
+  console.log("\nKeep this window open. Ctrl+C closes the box.");
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.once(signal, () => { void till.close().then(() => process.exit(0)); });
+}
+function sales() {
+  const list = readSales(salesFile, chain.network), test = readSales(salesFile, CHAINS["base-sepolia"].network);
+  if (!list.length && !test.length) { console.log(`No sales yet. Open a coin box with: ${run} sell`); return; }
+  const s = sumSales(list);
+  console.log(`${s.sales} sales, ${s.earned} ${chain.currency} from ${s.buyers} ${s.buyers === 1 ? "buyer" : "buyers"}. Today: ${s.salesToday}, ${s.earnedToday}`);
+  if (test.length && chain.live) console.log(`On the test network, no real money: ${sumSales(test).sales}`);
+  for (const p of list.slice(-10)) console.log(`  ${p.at.slice(0, 16).replace("T", " ")}  ${p.usd}  ${p.path}  ${p.outcome}${p.seen === "yes" ? `, seen on ${chain.name}` : p.seen === "no" ? `, NOT seen on ${chain.name}` : ""}`);
+}
+
 function skill(to = path.join(homedir(), ".claude", "skills"), force = false) {
-  const file = path.join(path.resolve(to), "aigo", "SKILL.md");
-  let old: string | undefined;
-  try { old = readFileSync(file, "utf8"); } catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e; }
-  if (old !== undefined && old !== skillText && !force) throw new Error(`${file} exists and is different. Add --force to replace it`);
-  mkdirSync(path.dirname(file), { recursive: true });
-  writeFileSync(file, skillText);
-  console.log(`Saved ${file}\nRestart your AI app to use it.`);
+  const files = skills.map((s) => ({ text: s.text, file: path.join(path.resolve(to), s.name, "SKILL.md") }));
+  for (const { file, text } of files) {
+    let old: string | undefined;
+    try { old = readFileSync(file, "utf8"); } catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e; }
+    if (old !== undefined && old !== text && !force) throw new Error(`${file} exists and is different. Add --force to replace it`);
+  }
+  for (const { file, text } of files) { mkdirSync(path.dirname(file), { recursive: true }); writeFileSync(file, text); console.log(`Saved ${file}`); }
+  console.log("Restart your AI app to use them.");
 }
 
 try {
-  const { values, positionals } = parseArgs({ allowPositionals: true, options: { ...TOUR_OPTIONS, to: { type: "string" }, method: { type: "string" }, body: { type: "string" }, max: { type: "string" }, out: { type: "string" }, force: { type: "boolean" }, file: { type: "string" }, key: { type: "string" }, usd: { type: "string" }, name: { type: "string" }, challenge: { type: "string" }, help: { type: "boolean", short: "h" } } });
+  const { values, positionals } = parseArgs({ allowPositionals: true, options: { ...TOUR_OPTIONS, to: { type: "string" }, method: { type: "string" }, body: { type: "string" }, max: { type: "string" }, out: { type: "string" }, force: { type: "boolean" }, file: { type: "string" }, key: { type: "string" }, usd: { type: "string" }, name: { type: "string" }, challenge: { type: "string" }, price: { type: "string" }, about: { type: "string" }, example: { type: "string" }, url: { type: "string" }, port: { type: "string" }, host: { type: "string" }, facilitator: { type: "string" }, limit: { type: "string" }, test: { type: "boolean" }, help: { type: "boolean", short: "h" } } });
   const [command, ...rest] = positionals;
   if (values.help || !command) console.log(HELP);
   else if (command === "allow" || command === "pay" || command === "check" || command === "block") {
@@ -316,11 +387,18 @@ try {
   } else if (command === "account") {
     if (rest.length !== 1) throw new Error(`Name one account: ${run} account 0x...`);
     await account(rest[0]!);
+  } else if (command === "find") {
+    if (!rest.length) throw new Error(`Say what you need: ${run} find "weather forecast"`);
+    await find(rest.join(" "), values.max, values.limit);
+  } else if (command === "sell") {
+    if (rest.length > 1) throw new Error(`Name one program. For several, use a file: ${run} sell --file shop.json`);
+    await sell(rest[0], values);
   } else if (command === "card") await card(rest, values);
   else if (rest.length) throw new Error(`Unknown: ${rest.join(" ")}. Run it with --help`);
   else if (command === "prices") await prices();
   else if (command === "wallet") wallet();
   else if (command === "shops") listShops();
+  else if (command === "sales") sales();
   else if (command === "run") {
     const key = readKey();
     if (!key) throw new Error(`No wallet yet. Run: ${run} wallet`);
