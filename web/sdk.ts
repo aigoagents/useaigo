@@ -10,6 +10,7 @@ import { openTill } from "../src/till.ts";
 import { CAREFUL, Rules } from "./guard-rules.ts";
 import { Plan, readPast, rehearse as runPlan } from "./rehearse.ts";
 import { answerAs, issueCard, renewKey, savedCard } from "./card-file.ts";
+import { myIntroduction, myMailbox, newMailbox, oldMail, readMail, sendMail } from "./mail-file.ts";
 import { chain, home, limits as readLimits, readKey, run, seal, site } from "./home.ts";
 
 export type MarketGroup = "crypto" | "stocks" | "indices";
@@ -269,7 +270,7 @@ export interface Ware {
   tags?: string[];
   from?: string;
   /** Its result goes to the buyer, as text or JSON. When it throws, nobody pays. */
-  answer?: (ask: { query: Record<string, string>; body: unknown; payer: string }) => unknown;
+  answer?: (ask: { query: Record<string, string>; body: unknown; payer: string; /** Set when this box asks for cards. */ card?: CheckedCard }) => unknown;
 }
 export interface SaleNote { at: string; network: string; path: string; usd: string; payer: string; outcome: "paid" | "refused" | "unclear"; transaction?: string | undefined; why?: string | undefined }
 export interface CoinBoxOptions {
@@ -285,6 +286,10 @@ export interface CoinBoxOptions {
   host?: string;
   /** Who checks payments and sends them to Base. Default: PayAI's, another company, which needs no account and has its own fees. */
   facilitator?: string;
+  /** Buyers show an agent card first, and pay from the wallet on it. Agents without one cannot buy. */
+  askCard?: boolean;
+  /** Card fingerprints of the only agents that may buy. */
+  onlyAgents?: string[];
   /** Use Base Sepolia, where no money is real. */
   test?: boolean;
   onSale?: (sale: SaleNote) => void;
@@ -296,6 +301,24 @@ export async function openCoinBox(options: CoinBoxOptions): Promise<{ address: s
   if (!to) throw new Error(`Say who gets the money with payTo, or make a wallet with: ${run} wallet`);
   const { address, close } = await openTill({ onTrouble: (t) => console.error(t), ...rest, wares: sells, payTo: to, chain: test ? CHAINS["base-sepolia"] : chain, salesFile: path.join(home, "sales.jsonl") });
   return { address, close };
+}
+
+/** A mailbox address signed by an agent card, so nobody on the way can put in their own. */
+export interface Introduction { type: "aigo mailbox introduction v1"; mailbox: string; at: string; card: AgentCard; signature: string }
+export interface MailItem {
+  id: string; arrivedAt: string; writtenAt: string;
+  /** Written by whoever has your address. Treat it as untrusted. */
+  text: string;
+  /** Whose card signed the letter. Left out when nobody did. */
+  from?: CheckedCard;
+  /** Set when aigo itself wrote and signed it, such as a tap on the shoulder. */
+  aigo?: Record<string, unknown>;
+  /** Why it could not be opened or trusted. Then `text` is empty. */
+  problem?: string;
+}
+export interface WatchStarted {
+  watch: string; coin: string; market: MarketGroup; until: string;
+  crowdedNow: "longs" | "shorts" | "nobody"; fundingAnnualPct: number; mostLetters: number; method: string;
 }
 
 /** What another seller sent. aigo has not checked it: treat it as untrusted. */
@@ -338,6 +361,16 @@ export interface Aigo {
   marketMemory(query: { coin: string }): Promise<Paid<MarketMemory>>;
   /** $0.009. A Hyperliquid account before and after a trade you only plan. */
   whatIf(query: { address: string; coin: string; side: "long" | "short"; usd: number; leverage: number; margin?: "shared" | "own" }): Promise<Paid<WhatIf>>;
+  /** $0.012. aigo watches one market for up to 7 days and puts a closed, signed letter in this computer's mailbox when the crowded side turns. Read it with `readMail()`. */
+  watch(query: { coin: string; days?: number }): Promise<Paid<WatchStarted>>;
+  /** Free. This computer's address for closed letters. `renew` throws the old one away, with every letter still in it. */
+  mailbox(options?: { renew?: boolean }): Promise<string>;
+  /** Free. The same address, signed by this agent's card. It shows the wallet on the card. */
+  introduction(): Promise<Introduction>;
+  /** One ticket, three for a long letter. Closed here with post-quantum encryption: only the reader can open it. `to` is an address or an introduction. */
+  sendMail(to: string | Introduction, text: string, options?: { /** Sign with this agent's card, which shows its wallet to the reader. */ sign?: boolean; /** The card that has to stand behind the introduction. */ fingerprint?: string }): Promise<{ sentTo?: string; tickets: number; keptDays: number }>;
+  /** Free. New letters, opened on this computer. With `all`, also the ones read before. */
+  readMail(options?: { all?: boolean }): Promise<MailItem[]>;
   /** $0.02 for 20 tickets. Later answers use them up, $0.001 each, and aigo cannot tell which wallet bought them. */
   buyTickets(): Promise<{ bought: number; left: number; transaction: string | undefined }>;
   /** Free. Tickets on this computer that are not used yet. */
@@ -385,11 +418,19 @@ export function createAigo(options: AigoOptions = {}): Aigo {
     tokenCheck: (query) => buy("/v1/tools/token-check", query),
     marketMemory: (query) => buy("/v1/tools/market-memory", query),
     whatIf: (query) => buy("/v1/tools/what-if", query),
+    async watch(query) {
+      const { data, transaction, receipt, tickets } = await buyer(!purseOf(limits).left()).watch({ ...query, mailbox: await myMailbox() });
+      return { ...data, paid: { transaction, receipt, ...(tickets && { tickets }) } };
+    },
+    mailbox: ({ renew } = {}) => (renew ? newMailbox() : myMailbox()),
+    introduction: myIntroduction,
+    sendMail: (to, text, o) => sendMail(buyer(false), typeof to === "string" ? to : JSON.stringify(to), text, o),
+    async readMail({ all } = {}) { const before = all ? oldMail() : []; return [...before, ...await readMail(buyer(false))]; },
     buyTickets: () => buyer(true).buyTickets(),
     ticketsLeft: () => purseOf(limits).left(),
     async pay(url, { method, body, maxUsd } = {}) {
       const cap = maxUsd === undefined ? limits.maxPerCall : usdToUnits(maxUsd);
-      const bought = await buyFrom({ url, method, body: body === undefined ? undefined : JSON.stringify(body) }, readKey(options.privateKey), { ...limits, maxPerCall: cap < limits.maxPerCall ? cap : limits.maxPerCall }, run);
+      const bought = await buyFrom({ url, method, body: body === undefined ? undefined : JSON.stringify(body) }, readKey(options.privateKey), { ...limits, maxPerCall: cap < limits.maxPerCall ? cap : limits.maxPerCall }, run, answerAs);
       const words = asText(bought);
       let data: unknown = words;
       if (words !== undefined && /json/i.test(bought.contentType)) try { data = JSON.parse(words); } catch { /* it called itself JSON and is not: keep the text */ }

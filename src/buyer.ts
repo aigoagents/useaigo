@@ -3,8 +3,10 @@ import path from "node:path";
 import { decodePaymentResponseHeader, wrapFetchWithPayment, x402Client } from "@x402/fetch";
 import { ExactEvmScheme } from "@x402/evm/exact/client";
 import { privateKeyToAccount } from "viem/accounts";
+import { follows } from "./keychange.ts";
 import { reserve, unitsToUsd, usdToUnits, type Limits } from "./budget.ts";
-import { products, sealedPath } from "./products.ts";
+import { products, sealedPath, WATCH } from "./products.ts";
+import { LETTER_LENGTHS, postage, type Waiting } from "./mail.ts";
 import { Purse } from "./purse.ts";
 import { answerIsSigned, checkKeys, fingerprint, sealFor, type Keys, type SignedKeys } from "./seal.ts";
 import { blindPack, PACK, type Marked, type Ticket } from "./tickets.ts";
@@ -20,7 +22,8 @@ export interface BuyerOptions {
   ticketsOnly?: boolean | undefined;
 }
 export interface Bought { data: any; transaction: string | undefined; receipt: any; tickets?: number }
-const seen = new Map<string, { identity: string; keys: Keys }>();
+interface Known { identity: string; keys: Keys; /** The key in use and the ones that led to it. */ all: string[] }
+const seen = new Map<string, Known>();
 
 /** A fetch that can pay, but only inside the limits. The limits live in code, not in a prompt. */
 export function createBuyer(baseUrl: string, privateKey: `0x${string}` | undefined, limits: Limits, log: (line: string) => void = () => {}, o: BuyerOptions = {}) {
@@ -35,7 +38,7 @@ export function createBuyer(baseUrl: string, privateKey: `0x${string}` | undefin
   const purse = purseOf(limits), origin = new URL(baseUrl).origin;
   const wire = { redirect: "error" as const };
   const inTime = () => ({ ...wire, signal: AbortSignal.timeout(60_000) });
-  const post = (body: object) => ({ ...inTime(), method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const asPost = (body: object) => ({ ...inTime(), method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 
   /** Reads what the payment layer says, and throws with the best reason there is when the answer is not one. */
   async function settle(res: Response, what: string, open?: (r: any) => Promise<any>) {
@@ -55,7 +58,7 @@ export function createBuyer(baseUrl: string, privateKey: `0x${string}` | undefin
   const keep = (line: object) => { try { appendFileSync(receiptsFile(limits), `${JSON.stringify(line)}\n`, { mode: 0o600 }); } catch { log("The receipt could not be saved"); } };
   const wallet = () => { if (!privateKey) throw new Error("This agent has no wallet to pay with"); };
 
-  async function keysOf(identity: string, fresh = false): Promise<{ identity: string; keys: Keys }> {
+  async function keysOf(identity: string, fresh = false): Promise<Known> {
     const id = `${origin} ${identity} ${limits.ledgerFile}`, known = seen.get(id);
     // An hour to spare, so a key does not run out on the way.
     if (known && !fresh && Date.parse(known.keys.seal.expires) - Date.now() > 3_600_000) return known;
@@ -63,35 +66,40 @@ export function createBuyer(baseUrl: string, privateKey: `0x${string}` | undefin
     if (!res.ok) throw new Error(`/v1/keys answered ${res.status}`);
     // Once aigo has moved to a new key, the old one is not enough any more, even for whoever got hold of it.
     const file = beside(limits, "aigo-key.json"), newest = (() => { try { const k = JSON.parse(readFileSync(file, "utf8")) as { from?: string; to?: string }; return k.from === identity && /^[0-9a-f]{64}$/.test(k.to ?? "") ? k.to! : identity; } catch { return identity; } })();
-    const signed = await res.json() as SignedKeys, now = { identity: signed.identity, keys: await checkKeys(signed, newest) }, print = await fingerprint(signed.identity);
+    const signed = await res.json() as SignedKeys, now = { identity: signed.identity, keys: await checkKeys(signed, newest), all: [signed.identity] }, print = await fingerprint(signed.identity);
+    // A letter may have been signed just before aigo moved to a new key. Only keys on the signed way from the one we knew count.
+    for (const c of signed.changes ?? []) if (print !== newest && await follows(newest, c.from, signed.changes, "aigo identity")) now.all.push(c.from);
     if (print !== newest) try { writeFileSync(file, `${JSON.stringify({ from: identity, to: print })}\n`, { mode: 0o600 }); log("aigo moved to a new key, signed by the old one"); } catch { log("aigo's new key could not be saved"); }
     seen.set(id, now);
     return now;
   }
 
   /** There is no way back to an open question from here: when sealing fails, nothing is sent. */
-  async function buySealed(identity: string, url: URL, again = false): Promise<Bought> {
+  async function buySealed(identity: string, url: URL): Promise<Bought> {
     const p = products.find((x) => x.path === url.pathname);
     if (!p) throw new Error(`aigo does not sell ${url.pathname}`);
+    return askSealed(identity, { ...p, door: sealedPath(p) }, Object.fromEntries(url.searchParams));
+  }
+  async function askSealed(identity: string, p: { id: string; path: string; priceUsd: string; door: string }, query: object, again = false): Promise<Bought> {
     if (limits.stopped) throw new Error("Payment refused: the stop switch is on");
     const { keys, identity: key } = await keysOf(identity, again);
     const price = Number(usdToUnits(p.priceUsd) / usdToUnits(PACK.worthUsd));
     const tickets = purse.take(price);
     if (!tickets && o.ticketsOnly) throw new Error(`This takes ${price} tickets and only ${purse.left()} are left. The wallet was not used`);
     if (!tickets) wallet();
-    const { envelope, openReply } = await sealFor(keys.seal, p.id, { query: Object.fromEntries(url.searchParams), ...(tickets && { tickets }) });
-    const door = new URL(sealedPath(p), origin);
+    const { envelope, openReply } = await sealFor(keys.seal, p.id, { query, ...(tickets && { tickets }) });
+    const door = new URL(p.door, origin);
     let settled, body: string, signature: string;
     try {
       // Tickets go out with a plain fetch that has never heard of the wallet. A broken connection is tried once more with the same envelope, which costs nothing extra.
-      const res = tickets ? await fetch(door, post(envelope)).catch(() => fetch(door, post(envelope))) : await payingFetch(door, post(envelope));
+      const res = tickets ? await fetch(door, asPost(envelope)).catch(() => fetch(door, asPost(envelope))) : await payingFetch(door, asPost(envelope));
       settled = await settle(res, p.path, openReply);
       ({ body, signature } = await openReply(await res.json() as { box: string }));
     } catch (e) {
       const { status } = e as { status?: number };
       if (tickets && status === 410) throw new Error("Some tickets had been used before and are gone now. Ask again");
       if (tickets) purse.add(tickets); // refused before they were used, or it is unknown: then a used one shows up as 410 later
-      if (status === 409 && !again) return buySealed(identity, url, true); // the server has a new sealing key, for example after a restart
+      if (status === 409 && !again) return askSealed(identity, p, query, true); // the server has a new sealing key, for example after a restart
       throw e;
     }
     if (typeof body !== "string" || !answerIsSigned(body, signature, key)) throw new Error("This answer does not carry aigo's signature. Do not rely on it");
@@ -116,12 +124,49 @@ export function createBuyer(baseUrl: string, privateKey: `0x${string}` | undefin
     wallet();
     const { keys } = await keysOf(o.identity);
     const pack = blindPack();
-    const res = await payingFetch(new URL("/v1/tickets", origin), post({ blinded: pack.blinded }));
+    const res = await payingFetch(new URL("/v1/tickets", origin), asPost({ blinded: pack.blinded }));
     const { transaction, receipt } = await settle(res, "/v1/tickets");
     if (receipt) keep(receipt);
     const tickets: Ticket[] = pack.finish(await res.json() as Marked, keys.tickets.publicKey);
     purse.add(tickets);
     return { bought: tickets.length, left: purse.left(), transaction };
   }
-  return Object.assign(buy, { buyTickets, ticketsLeft: () => purse.left() });
+  /** The post office takes tickets and nothing else. This part never touches the wallet, so there is no payment that says who writes to whom. */
+  async function atThePost(query: object, cost: number, again = false): Promise<{ data: any; key: SignedKeys["identity"]; all: string[] }> {
+    if (!o.identity) throw new Error("This server has no post office");
+    if (limits.stopped && cost) throw new Error("Payment refused: the stop switch is on");
+    const { keys, identity: key, all } = await keysOf(o.identity, again);
+    const tickets = cost ? purse.take(cost) : undefined;
+    if (cost && !tickets) throw new Error(`This letter takes ${cost} ${cost === 1 ? "ticket" : "tickets"} and ${purse.left()} are left. The post takes no wallet, because that would show who is writing`);
+    const { envelope, openReply } = await sealFor(keys.seal, "mail", { query, ...(tickets && { tickets }) }), door = new URL("/v1/sealed/mail", origin);
+    try {
+      const res = await fetch(door, asPost(envelope)).catch(() => fetch(door, asPost(envelope)));
+      await settle(res, "The post office", openReply);
+      const { body, signature } = await openReply(await res.json() as { box: string }) as { body: string; signature: string };
+      if (typeof body !== "string" || !answerIsSigned(body, signature, key)) throw new Error("This answer does not carry aigo's signature. Do not rely on it");
+      return { data: JSON.parse(body), key, all };
+    } catch (e) {
+      const { status } = e as { status?: number };
+      if (tickets && status === 410) throw new Error("A ticket had been used before and is gone now. Send it again");
+      if (tickets) purse.add(tickets);
+      if (status === 409 && !again && /sealing key/.test((e as Error).message)) return atThePost(query, cost, true);
+      throw e;
+    }
+  }
+  async function sendLetter(box: string, letter: string): Promise<{ tickets: number; keptDays: number }> {
+    if (!LETTER_LENGTHS.includes(letter.length)) throw new Error("That is not a closed letter");
+    const tickets = postage(letter), { data } = await atThePost({ send: { box, letter } }, tickets);
+    return { tickets, keptDays: data.keptDays };
+  }
+  /** Free. `gone` are letters that are safely here and may be forgotten there. */
+  async function openMailbox(secret: string, gone: string[] = []): Promise<{ letters: Waiting[]; more: number; isAigo(body: string, signature: string): boolean }> {
+    const { data, all } = await atThePost({ open: { secret, gone } }, 0);
+    return { letters: data.letters, more: data.more, isAigo: (body, signature) => all.some((k) => answerIsSigned(body, signature, k)) };
+  }
+  /** Pays for a week of watching. The letters go to the mailbox named here. */
+  async function watch(query: { coin: string; mailbox: string; days?: number | undefined }): Promise<Bought> {
+    if (!o.identity) throw new Error("This server watches nothing");
+    return askSealed(o.identity, { ...WATCH, door: WATCH.path }, query);
+  }
+  return Object.assign(buy, { sendLetter, openMailbox, watch, buyTickets, ticketsLeft: () => purse.left() });
 }

@@ -33,6 +33,8 @@ Only the user can approve a seller. Give them this line to run in their own term
 npx useaigo allow <address>
 ```
 
+If a shop sells only to agents that show their card, the line ends in `--card`. That ties the agent's name to its wallet at that shop, so say so.
+
 It shows the price and the receiver, then asks them to type the seller's name. Never run it for them, and never edit `shops.json`.
 
 ## 4. Buy

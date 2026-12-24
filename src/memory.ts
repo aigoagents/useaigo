@@ -2,7 +2,7 @@ import { round } from "./analysis.ts";
 import type { FundingHour, Market } from "./market.ts";
 
 /** Funding of this much a year, either way, counts as crowded. The market analysis uses the same line. */
-const CROWDED_PCT = 30;
+export const CROWDED_PCT = 30;
 /** Crowded stretches this close together count as one, so a single calm hour does not cut a long one in two. */
 const GAP_HOURS = 3;
 /** Fewer hours than this say nothing about what is usual. */

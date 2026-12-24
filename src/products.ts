@@ -40,7 +40,7 @@ function parse<T>(schema: z.ZodType<T>, query: unknown): T {
 
 const Coin = z.string().min(1).max(20).describe("Market name, for example BTC or NVDA. Where crypto and a stock share a name, xyz:STX means the stock");
 
-async function find(source: MarketSource, coin: string): Promise<Market> {
+export async function findMarket(source: Pick<MarketSource, "crypto" | "stocks">, coin: string): Promise<Market> {
   // Exact name first: kPEPE and similar names are case-sensitive.
   const pick = (all: Market[], name: string) => all.find((x) => x.coin === name) ?? all.find((x) => x.coin.toLowerCase() === name.toLowerCase());
   // A bare name means crypto when both exist: STX is Stacks, xyz:STX is Seagate.
@@ -193,7 +193,7 @@ export const products: Product[] = [
     params: { coin: "market name, for example BTC or NVDA" },
     example: "/v1/analysis?coin=BTC",
     async prepare(query, source) {
-      const m = await find(source, parse(AnalysisQuery, query).coin);
+      const m = await findMarket(source, parse(AnalysisQuery, query).coin);
       const candles = await history(source, m.coin);
       return async () => analyze(m, candles);
     },
@@ -211,7 +211,7 @@ export const products: Product[] = [
     example: "/v1/tools/position-check?coin=BTC&side=long&leverage=5&margin=100",
     async prepare(query, source) {
       const q = parse(ToolQuery, query);
-      const m = await find(source, q.coin);
+      const m = await findMarket(source, q.coin);
       if (q.leverage > m.maxLeverage) throw new RequestError(400, `leverage: ${m.coin} allows at most ${m.maxLeverage}x`);
       const candles = await history(source, m.coin);
       return async () => checkPosition(m, candles, { side: q.side, leverage: q.leverage, marginUsd: q.margin });
@@ -230,7 +230,7 @@ export const products: Product[] = [
     example: "/v1/tools/order-cost?coin=NVDA&side=buy&usd=25000",
     async prepare(query, source) {
       const q = parse(DepthQuery, query);
-      const m = await find(source, q.coin);
+      const m = await findMarket(source, q.coin);
       const books: Book[] = [];
       for (const digits of BOOK_STEPS) {
         books.push(await source.book(m.coin, digits));
@@ -302,7 +302,7 @@ export const products: Product[] = [
     params: { coin: "market name, for example BTC or NVDA" },
     example: "/v1/tools/market-memory?coin=BTC",
     async prepare(query, source) {
-      const m = await find(source, parse(MemoryQuery, query).coin);
+      const m = await findMarket(source, parse(MemoryQuery, query).coin);
       const past = await source.funding(m.coin);
       if (past.length < MIN_HOURS) throw new RequestError(422, `${m.coin} is too new: not enough funding history yet`);
       return async () => remember(m, past);
@@ -320,7 +320,7 @@ export const products: Product[] = [
     params: { address: "the Hyperliquid account, 0x and 40 characters", coin: "market name, for example BTC or NVDA", side: "long or short", usd: "position value in USD, 10 to 10,000,000", leverage: "1 up to the market's maximum", margin: "shared or own (default shared, own where the market knows nothing else)" },
     example: `/v1/tools/what-if?address=${VAULT}&coin=BTC&side=long&usd=500&leverage=5`,
     async prepare(query, source) {
-      const q = parse(WhatIfQuery, query), m = await find(source, q.coin);
+      const q = parse(WhatIfQuery, query), m = await findMarket(source, q.coin);
       if (q.leverage > m.maxLeverage) throw new RequestError(400, `leverage: ${m.coin} allows at most ${m.maxLeverage}x`);
       const [account, crypto, stocks] = await Promise.all([source.account(q.address.toLowerCase()).catch((e) => { throw e instanceof UnsupportedAccount ? new RequestError(422, e.message) : e; }), source.crypto(), source.stocks()]);
       const most = new Map([...crypto, ...stocks].map((x) => [x.coin, x.maxLeverage]));
@@ -334,3 +334,5 @@ export const products: Product[] = [
 
 /** The same answer for a sealed question. The address names the product and nothing else. */
 export const sealedPath = (p: Pick<Product, "id">) => `/v1/sealed/${p.id}`;
+/** No single answer but a week of looking, so it has a door of its own and is only sold closed. */
+export const WATCH = { id: "watch", name: "Tap on the shoulder", path: "/v1/sealed/watch", priceUsd: "0.012", days: 7, letters: 10 } as const;

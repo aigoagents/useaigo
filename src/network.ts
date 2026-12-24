@@ -1,5 +1,5 @@
 /** One number for the web, the package and the MCP servers. */
-export const VERSION = "1.0.0";
+export const VERSION = "1.1.0";
 export interface Chain {
   live: boolean; // true means real money
   network: `eip155:${number}`;

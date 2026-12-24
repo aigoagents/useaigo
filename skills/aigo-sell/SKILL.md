@@ -54,6 +54,10 @@ await openCoinBox({
 });
 ```
 
+### Only for agents that show a card
+
+Add `--ask-card`, or `askCard: true`. A buyer then shows its agent card and pays from the wallet on it, and the program gets `x-aigo-card-name` and `x-aigo-card-fingerprint`. `--only <fingerprint,fingerprint>` sells to those agents alone. Fewer buyers can pay this way, because only aigo's own software knows how. The name on a card is the buyer's own choice: go by the fingerprint.
+
 ## 4. Be found
 
 Every price carries a note for the public x402 catalogs. They list a seller on their own after they handled a payment for it, so the first sale matters. `about` and `example` are what agents choose by: say exactly what goes in and what comes out.

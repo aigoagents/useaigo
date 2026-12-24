@@ -5,11 +5,13 @@ import { decodePaymentResponseHeader, x402Client, x402HTTPClient } from "@x402/f
 import { ExactEvmScheme } from "@x402/evm/exact/client";
 import { privateKeyToAccount } from "viem/accounts";
 import { refusal, reserve, unitsToUsd, type Limits, type Quote } from "./budget.ts";
+import type { CardAnswer } from "./card.ts";
 import type { Chain } from "./network.ts";
+import { CARD_DOOR, CARD_PASS } from "./till.ts";
 
-export interface Shop { origin: string; payTo: string[]; added: string }
+export interface Shop { origin: string; payTo: string[]; added: string; /** The owner lets this shop see the agent's card. */ card?: boolean }
 export interface Order { url: string; method?: "GET" | "POST" | undefined; body?: string | undefined }
-export interface Offer { url: string; method: "GET" | "POST"; /** Undefined when the page is free. */ price: bigint | undefined; payTo: string[]; description: string }
+export interface Offer { url: string; method: "GET" | "POST"; /** Undefined when the page is free. */ price: bigint | undefined; payTo: string[]; description: string; /** The shop sells only to agents that show a card. */ asksCard: boolean }
 export interface Purchase { url: string; status: number; contentType: string; body: Uint8Array; paid: { usd: string; transaction: string | undefined } | undefined }
 
 const MAX_ANSWER = 25_000_000;
@@ -41,10 +43,10 @@ export class Shops {
     writeFileSync(`${this.#file}.tmp`, JSON.stringify(list, null, 2), { mode: 0o600 });
     renameSync(`${this.#file}.tmp`, this.#file);
   }
-  allow(origin: string, payTo: string[]) {
+  allow(origin: string, payTo: string[], card = false) {
     const list = this.all(), old = list.find((s) => s.origin === origin);
     const all = [...new Set([...(old?.payTo ?? []), ...payTo].map((a) => a.toLowerCase()))];
-    this.#save([...list.filter((s) => s !== old), { origin, payTo: all, added: old?.added ?? new Date().toISOString() }]);
+    this.#save([...list.filter((s) => s !== old), { origin, payTo: all, added: old?.added ?? new Date().toISOString(), ...((card || old?.card) && { card: true }) }]);
   }
   remove(host: string): boolean {
     const list = this.all(), kept = list.filter((s) => s.origin !== host && new URL(s.origin).host !== host);
@@ -84,12 +86,12 @@ export async function offerOf(order: Order, chain: Chain): Promise<Offer> {
     // Many shops only sell on POST and do not say so.
     if ([404, 405].includes(res.status) && !order.method && order.body === undefined) return offerOf({ ...order, method: "POST" }, chain);
     if (!res.ok) throw new Error(`${url.host} answered ${res.status} and named no price. Check the address, and the method and body it wants`);
-    return { url: url.href, method, price: undefined, payTo: [], description: "" };
+    return { url: url.href, method, price: undefined, payTo: [], description: "", asksCard: false };
   }
   const bill = billOf(res, url.host), usable = bill.accepts.filter((q) => !refusal(q, chain));
   if (!usable.length) throw new Error(`${url.host} cannot be paid from here: ${bill.accepts[0] ? refusal(bill.accepts[0], chain) : "it names no way to pay"}`);
   const amounts = usable.map((q) => BigInt(q.amount)).sort((a, b) => (a < b ? -1 : 1));
-  return { url: url.href, method, price: amounts[0]!, payTo: [...new Set(usable.map((q) => q.payTo))], description: clean(bill.resource?.description) };
+  return { url: url.href, method, price: amounts[0]!, payTo: [...new Set(usable.map((q) => q.payTo))], description: clean(bill.resource?.description), asksCard: res.headers.has("aigo-card") };
 }
 
 async function read(res: Response): Promise<Uint8Array> {
@@ -102,8 +104,26 @@ async function read(res: Response): Promise<Uint8Array> {
   return Buffer.concat(parts);
 }
 
+/** Shows this agent's card at the shop's own door, never at an address the shop names. */
+async function passAt(url: URL, showCard: ((challenge: string, host: string) => Promise<CardAnswer>) | undefined): Promise<string> {
+  if (!showCard) throw new Error(`${url.host} wants to see an agent card, and this program has none to show`);
+  const door = new URL(CARD_DOOR, url.origin);
+  const ask = async (init: RequestInit = {}) => {
+    const res = await fetch(door, { ...init, redirect: "error", signal: AbortSignal.timeout(20_000) }).catch(() => { throw new Error(`${url.host} did not answer at its card door. Nothing was paid`); });
+    let v: Record<string, unknown> | undefined;
+    try { v = JSON.parse(Buffer.from(await read(res)).toString("utf8")); } catch { /* below */ }
+    if (!res.ok || !v || typeof v !== "object") throw new Error(`${url.host} did not accept the card${clean(v?.error) ? `: ${clean(v?.error)}` : ""}. Nothing was paid`);
+    return v;
+  };
+  const { challenge } = await ask();
+  const answer = await showCard(String(challenge), url.host); // refuses a challenge that names another place
+  const { pass } = await ask({ method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(answer) });
+  if (typeof pass !== "string" || !/^[\w-]{20,200}$/.test(pass)) throw new Error(`${url.host} gave no usable pass. Nothing was paid`);
+  return pass;
+}
+
 /** Buys one answer from an approved shop, inside the same limits and the same daily total as everything else. */
-export async function buyFrom(order: Order, privateKey: `0x${string}` | undefined, limits: Limits, run: string): Promise<Purchase> {
+export async function buyFrom(order: Order, privateKey: `0x${string}` | undefined, limits: Limits, run: string, showCard?: (challenge: string, host: string) => Promise<CardAnswer>): Promise<Purchase> {
   const url = shopUrl(order.url), shop = shopsOf(limits).find(url);
   if (limits.stopped) throw new Error("Payment refused: the stop switch is on");
   if (!shop) throw new Error(`${url.host} is not an approved shop. Only the owner can approve it, in a terminal: ${run} allow ${url.origin}${url.pathname}`);
@@ -114,6 +134,8 @@ export async function buyFrom(order: Order, privateKey: `0x${string}` | undefine
     throw new Error(`${url.host} answered ${first.status}: ${clean(Buffer.from(await read(first)).toString("utf8")) || "no reason given"}. Nothing was paid`);
   }
   await first.body?.cancel();
+  const asksCard = first.headers.has("aigo-card");
+  if (asksCard && !shop.card) throw new Error(`${url.host} sells only to agents that show their card. That ties the agent's name to its wallet there. If that is fine, the owner runs: ${run} allow ${url.origin}${url.pathname} --card`);
 
   const bill = billOf(first, url.host), usable = bill.accepts.filter((q) => !refusal(q, limits.chain));
   const known = usable.filter((q) => shop.payTo.includes(q.payTo.toLowerCase())).sort((a, b) => (BigInt(a.amount) < BigInt(b.amount) ? -1 : 1));
@@ -121,6 +143,8 @@ export async function buyFrom(order: Order, privateKey: `0x${string}` | undefine
   if (!pick) throw new Error(`${url.host} names no way to pay`);
   if (!known.length && usable.length) throw new Error(`Payment refused: ${url.host} now wants the money at ${pick.payTo}, which the owner has not approved. If that is right, the owner runs: ${run} allow ${url.origin}${url.pathname}`);
   if (!privateKey) throw new Error(`No wallet yet. The owner makes one with: ${run} wallet`);
+  // Before any money is set aside, so a refusal at the door costs nothing.
+  const pass = asksCard ? await passAt(url, showCard) : undefined;
   const no = reserve(pick, { ...limits, allowedPayTo: shop.payTo });
   if (no) throw new Error(`Payment refused: ${no}`);
 
@@ -129,7 +153,7 @@ export async function buyFrom(order: Order, privateKey: `0x${string}` | undefine
   const usd = unitsToUsd(BigInt(pick.amount)), line = { at: new Date().toISOString(), url: url.href, usd, payTo: pick.payTo };
   const note = (more: object) => appendFileSync(purchasesFile(limits), `${JSON.stringify({ ...line, ...more })}\n`, { mode: 0o600 });
   let res: Response;
-  try { res = await send(order, new x402HTTPClient(client).encodePaymentSignatureHeader(payload)); }
+  try { res = await send(order, { ...new x402HTTPClient(client).encodePaymentSignatureHeader(payload), ...(pass && { [CARD_PASS]: pass }) }); }
   catch {
     note({ outcome: "unknown" });
     throw new Error(`${url.host} did not answer after ${usd} was offered. The payment may have gone through, so check the wallet before trying again`);

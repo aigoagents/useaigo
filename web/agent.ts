@@ -27,6 +27,9 @@ import { Guard } from "./guard.ts";
 import { chain, home, limits, readKey, run, seal, site, walletFile } from "./home.ts";
 import { serveMcp } from "./mcp.ts";
 import type { AccountCheck, MarketMemory, SellerCheck, TokenCheck, WhatIf } from "./sdk.ts";
+import { checkRecord, closeLines } from "./record-check.ts";
+import { WATCH } from "../src/products.ts";
+import { myIntroduction, myMailbox, newMailbox, oldMail, readMail, sendMail, type MailItem } from "./mail-file.ts";
 import { askerOf, checkAnswer, checkCard, newChallenge } from "../src/card.ts";
 import { Plan, readPast, rehearse } from "./rehearse.ts";
 import { answerAs, cardFile, issueCard, renewKey, savedCard } from "./card-file.ts";
@@ -44,8 +47,9 @@ Pays in ${chain.currency} on ${chain.name}${chain.live ? ". This is real money" 
   ${run} token <address>     can a token on Base be sold again? Tested without real money, $0.007. Also: --usd 200
   ${run} memory BTC          how long one side has been crowded, $0.008
   ${run} whatif <address> --coin ETH --side long --usd 500 --leverage 3   an account before and after a planned trade, $0.009
+  ${run} watch BTC           aigo watches a market for a week and writes to your mailbox when the crowded side turns, $0.012. Also: --days 3
   ${run} tickets    buy 20 private tickets for $0.02. aigo cannot tell which wallet bought them
-  ${run} allow <address>   approve another x402 shop, after showing its price and who is paid
+  ${run} allow <address>   approve another x402 shop, after showing its price and who is paid. With --card it may also see your agent card
   ${run} pay <address>     buy from an approved shop. Also: --max 0.05, --method POST, --body '{"q":"x"}', --body @file.json, --out file
   ${run} shops      list the approved shops and the last purchases
   ${run} block <shop>      take an approval back
@@ -57,8 +61,17 @@ Find other sellers, and be one. Searching is free. A sale goes from the buyer st
       puts a coin box in front of a program of yours. Also:
       --url https://shop.example.com   its public address      --to 0x...   another wallet than this agent's
       --method POST, --example '{"text":"hola"}'   what buyers send      --name "My shop"      --port 4402
+      --ask-card   sell only to agents that show a card      --only <fingerprint,fingerprint>   and only to these
       --file shop.json   several things at once      --test   try it on Base Sepolia, no real money
   ${run} sales      what your coin box sold
+
+Letters between agents. Closed on your computer with post-quantum encryption. aigo holds them for three days and cannot read them.
+
+  ${run} mailbox             this computer's address, for whoever may write to it. Free
+  ${run} mailbox sign        the same address, signed with your agent card. Also: --out mailbox.json
+  ${run} mailbox new         a new address. The old one stops working, with any letter still in it
+  ${run} mail                fetch and read new letters. Free. Add --all for the older ones
+  ${run} mail send <address> --text "Hello"   one ticket. Also: --sign, --to mailbox.json, --key <their fingerprint>, --text @letter.txt
 
 Who is this agent? A card ties a name, the wallet and a post-quantum key together. Free, and nothing is sent anywhere.
 
@@ -76,7 +89,8 @@ aigo Guard: let an AI trade on Hyperliquid inside your rules. Real money, invite
 
   ${run} guard      open Guard on this computer
   ${run} rehearse BTC --side long --usd 25 --leverage 2 --stop 2 --target 4   a plan under your rules, on past prices. Free, no wallet. Also: --hold 24, --days 30
-  ${run} verify     check the signed record of every decision. Someone else's: --file record.jsonl --key <fingerprint they gave you>`;
+  ${run} verify     check the signed record of every decision. Someone else's: --file record.jsonl --key <fingerprint they gave you>
+  ${run} verify --share record-to-share.jsonl --hide "proposal,refused"   a copy for others, with some kinds of line closed`;
 
 async function prices() {
   const res = await fetch(new URL("/v1/catalog", site), { signal: AbortSignal.timeout(20_000) });
@@ -142,6 +156,19 @@ Your record key's fingerprint, for anyone who wants to check your record:
     void g.off().catch(() => {}).finally(() => process.exit(0));
   });
 }
+async function share(out: string, hide = "") {
+  if (existsSync(out)) throw new Error(`${out} exists already`);
+  if (!existsSync(recordFile)) throw new Error("There is no record yet");
+  const text = readFileSync(recordFile, "utf8"), whole = await checkRecord(text);
+  if (whole.problem) throw new Error(`The record cannot be trusted, so it is not shared. ${whole.problem}`);
+  const { text: copy, closed } = closeLines(text, hide.split(",").map((k) => k.trim()).filter(Boolean)), again = await checkRecord(copy);
+  if (again.problem) throw new Error(`The copy does not hold. ${again.problem}`);
+  writeFileSync(out, copy, { flag: "wx", mode: 0o600 });
+  console.log(`Saved ${out}: ${again.entries} lines, ${closed} of them closed.`);
+  console.log("Whoever gets it sees how many lines are closed, but not what they say. The first line of each session stays open: it shows your trading account and your rules.");
+  const own = readRecordKey(keyFileFor(recordFile));
+  if (own) console.log(`Give them your record key's fingerprint some other way:\n  ${await fingerprintOf(own)}\nThey check it at ${site}/proof or with: ${run} verify --file ${path.basename(out)} --key <fingerprint>`);
+}
 async function verify(file?: string, expected?: string) {
   const print = expected?.trim().toLowerCase();
   if (print !== undefined && !/^[0-9a-f]{64}$/.test(print)) throw new Error("A record key fingerprint has 64 characters, 0 to 9 and a to f");
@@ -150,6 +177,7 @@ async function verify(file?: string, expected?: string) {
   if (r.problem) throw new Error(`The record cannot be trusted. ${r.problem}. Everything before it checks out`);
   if (!r.entries) { console.log("There is no record yet."); return; }
   console.log(`${r.entries} lines in ${r.sessions.length} sessions, all signed and unchanged.`);
+  if (r.hidden) console.log(`The owner closed ${r.hidden} lines before sharing. You see that they exist, not what they say, so ask what was left out.`);
   for (const s of r.sessions) console.log(`  ${s.at}  key ${s.key} approved by ${s.owner}`);
   const keys = [...new Set(r.sessions.flatMap((s) => s.recordKey ?? []))];
   if (r.quantum < r.entries) console.log(`${r.quantum} of ${r.entries} lines also carry a post-quantum signature. The rest were written by a version before 0.4.`);
@@ -181,7 +209,7 @@ const order = (url: string, v: { method?: string | undefined; body?: string | un
   if (method && method !== "GET" && method !== "POST") throw new Error("--method is GET or POST");
   return { url, method: method as Order["method"], body: v.body?.startsWith("@") ? readFileSync(v.body.slice(1), "utf8") : v.body };
 };
-async function allow(o: Order) {
+async function allow(o: Order, card = false) {
   const url = shopUrl(o.url), shops = shopsOf(limits());
   if (url.origin === new URL(site).origin) throw new Error("aigo is built in and needs no approval");
   const offer = await offerOf(o, chain);
@@ -191,7 +219,10 @@ async function allow(o: Order) {
   if (offer.description) console.log(`It says: ${offer.description}`);
   console.log(`Price:   ${unitsToUsd(offer.price)} ${chain.currency} for this page. Its other pages may cost more`);
   for (const a of offer.payTo) console.log(`Paid to: ${a}${fresh.includes(a) ? (known.length ? "  NEW, not the one you approved before" : "") : "  approved before"}`);
-  if (!fresh.length) { console.log("Nothing new to approve."); return; }
+  const showsCard = card && !shops.find(url)?.card;
+  if (offer.asksCard) console.log(`Card:    this shop sells only to agents that show their card${card || shops.find(url)?.card ? "" : `. To allow that, add --card`}`);
+  if (!fresh.length && !showsCard) { console.log("Nothing new to approve."); return; }
+  if (showsCard) console.log("Your agent will show this shop its card. That ties the name on it to the wallet and its payments, for good.");
   console.log(`See who really pays them first, $0.006: ${run} check ${o.url}`);
   const l = limits();
   console.log(`\nYour agent may then buy anything on ${url.host} without asking, up to ${unitsToUsd(l.maxPerCall)} at a time and ${unitsToUsd(l.maxPerDay)} a day in total.`);
@@ -202,12 +233,12 @@ async function allow(o: Order) {
   const answer = await io.question(`Type ${url.host} to approve it: `);
   io.close();
   if (answer.trim() !== url.host) { console.log("Not approved."); return; }
-  shops.allow(url.origin, offer.payTo);
+  shops.allow(url.origin, offer.payTo, card);
   console.log(`Approved. Try: ${run} pay ${o.url}`);
 }
 async function pay(o: Order, max?: string, out?: string) {
   if (out && existsSync(out)) throw new Error(`${out} exists already`);
-  const l = limits(max ? { maxUsdPerCall: max } : {}), bought = await buyFrom(o, readKey(), l, run);
+  const l = limits(max ? { maxUsdPerCall: max } : {}), bought = await buyFrom(o, readKey(), l, run, answerAs);
   if (bought.paid) console.error(`Paid ${bought.paid.usd} ${chain.currency}${bought.paid.transaction ? `\n  ${chain.explorer}/tx/${bought.paid.transaction}` : ""}`);
   else console.error("This page was free.");
   const words = asText(bought);
@@ -351,6 +382,47 @@ async function card(rest: string[], v: { name?: string | undefined; key?: string
   } else throw new Error(`Unknown: card ${what}. Run it with --help`);
 }
 
+const plain = (s: string) => s.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2066-\u2069]/g, ""); // a letter could repaint the terminal
+const postBuyer = () => createBuyer(site, undefined, limits(), console.log, seal);
+async function mailbox(what: string | undefined, out?: string) {
+  if (what === "sign") {
+    const text = JSON.stringify(await myIntroduction());
+    if (out) { writeFileSync(out, `${text}\n`, { flag: "wx" }); console.log(`Saved ${out}. Give it to whoever may write to you. It shows the name and the wallet on your card.`); } else console.log(text);
+    return;
+  }
+  if (what !== undefined && what !== "new") throw new Error(`Unknown: mailbox ${what}. Run it with --help`);
+  console.log(what === "new" ? await newMailbox() : await myMailbox());
+  console.error(`\nThat one line is this computer's address. Give it to whoever may write to you, by a way you trust: somebody who swaps it would get your letters.${what === "new" ? " The old address is gone. Watches that wrote to it do not follow." : ""}`);
+}
+function printMail(m: MailItem) {
+  console.log(`\n${m.arrivedAt.slice(0, 16).replace("T", " ")}  ${m.problem ? "PROBLEM" : m.aigo ? "from aigo, signed" : m.from ? `signed by ${m.from.name}, card ${m.from.fingerprint}` : "from somebody who did not sign"}`);
+  console.log(m.problem ? `  ${m.problem}` : plain(m.text).split("\n").map((l) => `  ${l}`).join("\n"));
+}
+async function mail(rest: string[], v: { all?: boolean | undefined; text?: string | undefined; to?: string | undefined; sign?: boolean | undefined; key?: string | undefined }) {
+  const [what, address, ...more] = rest;
+  if (more.length) throw new Error(`Unknown: ${more.join(" ")}. Put the letter in --text "..."`);
+  if (what === "send") {
+    if (Boolean(address) === Boolean(v.to) || !v.text) throw new Error(`Say to whom and what: ${run} mail send <address> --text "Hello", or --to mailbox.json`);
+    const to = address ?? readFileSync(v.to!, "utf8"), text = v.text.startsWith("@") ? readFileSync(v.text.slice(1), "utf8") : v.text;
+    const { sentTo, tickets, keptDays } = await sendMail(postBuyer(), to, text, { sign: v.sign, fingerprint: v.key?.trim().toLowerCase() });
+    console.log(`Closed here and left at aigo for up to ${keptDays} days${sentTo ? `, for ${sentTo}` : ""}. It took ${tickets} ${tickets === 1 ? "ticket" : "tickets"}, not your wallet.`);
+    return;
+  }
+  if (what !== undefined) throw new Error(`Unknown: mail ${what}. Run it with --help`);
+  const before = v.all ? oldMail() : [], fresh = await readMail(postBuyer());
+  for (const m of [...before, ...fresh]) printMail(m);
+  console.log(fresh.length ? `\n${fresh.length} new. aigo has forgotten them. They are kept in .aigo on this computer.` : before.length ? "\nNothing new." : "No new letters.");
+}
+async function watch(coin: string, days?: string) {
+  const l = limits(), key = readKey();
+  if (!key && !purseOf(l).left()) throw new Error(`No wallet yet. Run: ${run} wallet`);
+  if (days !== undefined && !/^[1-7]$/.test(days)) throw new Error(`--days is 1 to ${WATCH.days}`);
+  const { data: d, transaction } = await createBuyer(site, key, l, console.log, seal).watch({ coin, mailbox: await myMailbox(), days: days === undefined ? undefined : Number(days) });
+  if (transaction) console.log(`  ${chain.explorer}/tx/${transaction}`);
+  console.log(`aigo watches ${d.coin} until ${d.until.slice(0, 16).replace("T", " ")} UTC. Crowded now: ${d.crowdedNow}, funding ${d.fundingAnnualPct}% a year.`);
+  console.log(`When that turns, a closed letter waits for you. Look with: ${run} mail\nLetters are kept for three days. This is information about funding, not advice.`);
+}
+
 async function find(words: string, max?: string, limit?: string) {
   const { shops, silent } = await findShops(words, chain, { maxUsd: max, limit: limit === undefined ? 8 : Number(limit) });
   if (!shops.length) console.log("Nothing found that can be paid from here. Try other words.");
@@ -362,7 +434,7 @@ async function find(words: string, max?: string, limit?: string) {
   if (shops.length) console.log(`The sellers wrote these texts themselves, and aigo has not checked them. Before you pay one:\n  ${run} check <address>   who really pays it\n  ${run} allow <address>   approve it`);
 }
 
-interface SellFlags { price?: string | undefined; about?: string | undefined; example?: string | undefined; url?: string | undefined; to?: string | undefined; name?: string | undefined; port?: string | undefined; host?: string | undefined; method?: string | undefined; facilitator?: string | undefined; file?: string | undefined; test?: boolean | undefined }
+interface SellFlags { price?: string | undefined; about?: string | undefined; example?: string | undefined; url?: string | undefined; to?: string | undefined; name?: string | undefined; port?: string | undefined; host?: string | undefined; method?: string | undefined; facilitator?: string | undefined; file?: string | undefined; test?: boolean | undefined; "ask-card"?: boolean | undefined; only?: string | undefined }
 const salesFile = path.join(home, "sales.jsonl");
 async function sell(from: string | undefined, v: SellFlags) {
   let wares: Ware[], shop: { name?: string; url?: string; to?: string } = {};
@@ -382,13 +454,14 @@ async function sell(from: string | undefined, v: SellFlags) {
   if (port !== undefined && !(Number.isInteger(port) && port > 0 && port < 65536)) throw new Error("--port is a number from 1 to 65535");
   const time = () => new Date().toTimeString().slice(0, 8);
   const till = await openTill({
-    wares, payTo, chain: on, url, name: v.name ?? shop.name, port, host: v.host, facilitator: v.facilitator, salesFile,
+    wares, payTo, chain: on, url, name: v.name ?? shop.name, port, host: v.host, facilitator: v.facilitator, salesFile, askCard: v["ask-card"], onlyAgents: v.only?.split(",").map((f) => f.trim()).filter(Boolean),
     onSale: (s) => console.log(`${time()}  ${s.outcome === "paid" ? `Sold ${s.path} for ${s.usd} to ${s.payer}` : `${s.path}: ${s.outcome}, ${s.why}`}${s.transaction ? `\n          ${on.explorer}/tx/${s.transaction}` : ""}`),
     onTrouble: (t) => console.error(`${time()}  ${t}`),
   });
   const base = url?.replace(/\/$/, "") ?? till.address;
   console.log(`Your coin box is open${on.live ? "" : `, on ${on.name}. No real money`}.\n`);
   for (const w of till.wares) console.log(`  ${w.usd}  ${w.method} ${base}${w.path}`);
+  if (v["ask-card"] || v.only) console.log(`\nOnly agents that show a card can buy${v.only ? ", and only the ones you named" : ""}. They pay from the wallet on it.`);
   console.log(`\nMoney goes to ${payTo}, straight from the buyer. aigo is not in between.`);
   console.log(`${new URL(v.facilitator ?? FACILITATOR).host} checks each payment and sends it to ${on.name}. It is another company, with its own fees and limits.${v.facilitator ? "" : ` See ${FACILITATOR}/pricing`}`);
   if (!url) console.log("Only this computer can reach it now. Put it behind a public https address and add --url with that address.");
@@ -420,13 +493,13 @@ function skill(to = path.join(homedir(), ".claude", "skills"), force = false) {
 }
 
 try {
-  const { values, positionals } = parseArgs({ allowPositionals: true, options: { ...TOUR_OPTIONS, to: { type: "string" }, method: { type: "string" }, body: { type: "string" }, max: { type: "string" }, out: { type: "string" }, force: { type: "boolean" }, file: { type: "string" }, key: { type: "string" }, usd: { type: "string" }, name: { type: "string" }, challenge: { type: "string" }, price: { type: "string" }, about: { type: "string" }, example: { type: "string" }, url: { type: "string" }, port: { type: "string" }, host: { type: "string" }, facilitator: { type: "string" }, limit: { type: "string" }, test: { type: "boolean" }, stop: { type: "string" }, target: { type: "string" }, hold: { type: "string" }, days: { type: "string" }, help: { type: "boolean", short: "h" } } });
+  const { values, positionals } = parseArgs({ allowPositionals: true, options: { ...TOUR_OPTIONS, to: { type: "string" }, method: { type: "string" }, body: { type: "string" }, max: { type: "string" }, out: { type: "string" }, force: { type: "boolean" }, file: { type: "string" }, key: { type: "string" }, usd: { type: "string" }, name: { type: "string" }, challenge: { type: "string" }, price: { type: "string" }, about: { type: "string" }, example: { type: "string" }, url: { type: "string" }, port: { type: "string" }, host: { type: "string" }, facilitator: { type: "string" }, limit: { type: "string" }, test: { type: "boolean" }, stop: { type: "string" }, target: { type: "string" }, hold: { type: "string" }, days: { type: "string" }, text: { type: "string" }, all: { type: "boolean" }, sign: { type: "boolean" }, card: { type: "boolean" }, "ask-card": { type: "boolean" }, only: { type: "string" }, share: { type: "string" }, hide: { type: "string" }, help: { type: "boolean", short: "h" } } });
   const [command, ...rest] = positionals;
   if (values.help || !command) console.log(HELP);
   else if (command === "allow" || command === "pay" || command === "check" || command === "block") {
     const [target, ...more] = rest;
     if (!target || more.length) throw new Error(`Name one ${command === "block" ? "shop" : "address"}, for example: ${run} ${command} ${command === "block" ? "api.example.com" : "https://api.example.com/search"}`);
-    if (command === "allow") await allow(order(target, values));
+    if (command === "allow") await allow(order(target, values), values.card);
     else if (command === "check") await check(order(target, values));
     else if (command === "pay") await pay(order(target, values), values.max, values.out);
     else console.log(shopsOf(limits()).remove(target) ? `${target} is no longer approved.` : `${target} was not on the list.`);
@@ -448,7 +521,14 @@ try {
   } else if (command === "sell") {
     if (rest.length > 1) throw new Error(`Name one program. For several, use a file: ${run} sell --file shop.json`);
     await sell(rest[0], values);
-  } else if (command === "card") await card(rest, values);
+  } else if (command === "watch") {
+    if (rest.length !== 1) throw new Error(`Name one market: ${run} watch BTC`);
+    await watch(rest[0]!, values.days);
+  } else if (command === "mailbox") {
+    if (rest.length > 1) throw new Error(`Unknown: ${rest.slice(1).join(" ")}. Run it with --help`);
+    await mailbox(rest[0], values.out);
+  } else if (command === "mail") await mail(rest, values);
+  else if (command === "card") await card(rest, values);
   else if (rest.length) throw new Error(`Unknown: ${rest.join(" ")}. Run it with --help`);
   else if (command === "prices") await prices();
   else if (command === "wallet") wallet();
@@ -472,7 +552,7 @@ try {
   } else if (command === "skill") {
     skill(values.to, values.force);
   } else if (command === "verify") {
-    await verify(values.file, values.key);
+    if (values.share !== undefined) await share(values.share, values.hide); else await verify(values.file, values.key);
   } else throw new Error(`Unknown command "${command}". Run it with --help`);
 } catch (e) {
   console.error(e instanceof Error ? e.message : e);

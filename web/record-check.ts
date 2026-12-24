@@ -6,6 +6,8 @@ import { b64, fingerprint, unb64 } from "../src/seal.ts";
 /** In a session's first line. `key` signs the session's lines, `approval` is the owner's long-lived record key vouching for it. */
 export interface Quantum { algorithm: "ML-DSA-65"; key: string; recordKey: string; approval: string }
 export interface Entry { n: number; at: string; type: string; data: Record<string, unknown>; prev: string; by: string; hash: string; sig: string; pqSig?: string }
+/** A line the owner closed before sharing. Its text is gone, its hash and signatures stay, so the lines around it still fit. */
+export interface Closed { n: number; hidden: true; by: string; hash: string; sig: string; pqSig?: string }
 export const FIRST = "0".repeat(64);
 export const hashOf = (body: object) => sha256(stringToBytes(JSON.stringify(body))).slice(2);
 
@@ -45,6 +47,8 @@ export interface Checked {
   /** Lines that carry the post-quantum signature as well. Records from before version 0.4 have none. */
   quantum: number;
   /** `recordKey` is the fingerprint of the owner's record key, if the session has one. */
+  /** Lines the owner closed before sharing. */
+  hidden: number;
   sessions: { owner: string; key: string; at: string; recordKey?: string }[];
   problem?: string;
 }
@@ -56,11 +60,22 @@ export interface Checked {
  */
 export async function checkRecord(text: string, expected?: string): Promise<Checked> {
   const sessions: Checked["sessions"] = [];
-  let prev = FIRST, n = 0, quantum = 0, current: string | undefined;
+  let prev = FIRST, n = 0, quantum = 0, hidden = 0, current: string | undefined;
   for (const line of text.split("\n").filter((l) => l.trim())) {
-    const bad = (problem: string) => ({ entries: n, quantum, sessions, problem: `Line ${n + 1}: ${problem}` });
+    const bad = (problem: string) => ({ entries: n, quantum, hidden, sessions, problem: `Line ${n + 1}: ${problem}` });
     let e: Entry;
     try { e = JSON.parse(line) as Entry; if (!e || typeof e !== "object") throw new Error("shape"); } catch { return bad("it is not readable"); }
+    if ((e as unknown as Closed).hidden === true) {
+      const c = e as unknown as Closed;
+      if (c.n !== n + 1) return bad("a line before it is missing or was moved");
+      if (typeof c.hash !== "string" || !/^[0-9a-f]{64}$/.test(c.hash) || !sessions.length || sessions.at(-1)!.key !== c.by) return bad("it is closed, and does not belong to the session around it");
+      const signer = await recoverMessageAddress({ message: c.hash, signature: c.sig as `0x${string}` }).catch(() => "");
+      if (signer !== c.by) return bad("the signature is not from the key it names");
+      if (current === undefined ? c.pqSig !== undefined : !holds(c.pqSig, stringToBytes(c.hash), current, LINE)) return bad("its post-quantum signature is missing or wrong");
+      if (current !== undefined) quantum++;
+      hidden++; prev = c.hash; n++;
+      continue;
+    }
     const { hash, sig, pqSig, ...body } = e;
     if (hashOf(body) !== hash) return bad("its text was changed after it was written");
     if (e.prev !== prev || e.n !== n + 1) return bad("a line before it is missing or was moved");
@@ -83,5 +98,21 @@ export async function checkRecord(text: string, expected?: string): Promise<Chec
     if (current !== undefined) quantum++;
     prev = hash; n++;
   }
-  return { entries: n, quantum, sessions };
+  return { entries: n, quantum, hidden, sessions };
+}
+
+/** Kinds of line the owner may close. The first line of a session stays open: without it nobody could check the rest. */
+export const CLOSABLE = ["rules", "pause", "resume", "stop", "declined", "refused", "proposal", "close asked", "send", "result"] as const;
+/** A copy with some kinds of line closed. The reader still sees how many lines there are, and that each one was signed. */
+export function closeLines(text: string, kinds: readonly string[]): { text: string; closed: number } {
+  const unknown = kinds.filter((k) => !(CLOSABLE as readonly string[]).includes(k));
+  if (unknown.length) throw new Error(`Cannot hide "${unknown[0]}". Choose from: ${CLOSABLE.join(", ")}`);
+  let closed = 0;
+  const lines = text.split("\n").filter((l) => l.trim()).map((l) => {
+    const e = JSON.parse(l) as Entry;
+    if (!kinds.includes(e.type)) return l;
+    closed++;
+    return JSON.stringify({ n: e.n, hidden: true, by: e.by, hash: e.hash, sig: e.sig, ...(e.pqSig !== undefined && { pqSig: e.pqSig }) } satisfies Closed);
+  });
+  return { text: `${lines.join("\n")}\n`, closed };
 }

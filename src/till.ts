@@ -8,13 +8,14 @@ import { decodePaymentSignatureHeader, encodePaymentRequiredHeader, encodePaymen
 import { HTTPFacilitatorClient, x402ResourceServer, type FacilitatorClient } from "@x402/core/server";
 import { ExactEvmScheme } from "@x402/evm/exact/server";
 import { isAddress } from "viem";
+import { checkAnswer, newChallenge, type CheckedCard } from "./card.ts";
 import { unitsToUsd, usdToUnits } from "./budget.ts";
 import { clean } from "./find.ts";
 import { TRANSFER, word, type Chain } from "./network.ts";
 import { shopUrl } from "./shops.ts";
 
 /** What reaches a program that answers by itself. */
-export interface Ask { query: Record<string, string>; /** Parsed when it is JSON, else the text. */ body: unknown; payer: string }
+export interface Ask { query: Record<string, string>; /** Parsed when it is JSON, else the text. */ body: unknown; payer: string; /** Who is asking, when this box wants to see a card. The name is the agent's own choice. */ card?: CheckedCard }
 export interface Ware {
   /** The program that answers, such as http://localhost:3000/translate. Buyers use the same path. */
   from?: string | undefined;
@@ -41,6 +42,10 @@ export interface TillOptions {
   /** 127.0.0.1 unless a host needs another one. */
   host?: string | undefined;
   facilitator?: string | FacilitatorClient | undefined;
+  /** Buyers show an agent card first, and pay from the wallet on it. */
+  askCard?: boolean | undefined;
+  /** Fingerprints of the only agents that may buy. Turns `askCard` on. */
+  onlyAgents?: string[] | undefined;
   salesFile?: string | undefined;
   onSale?: ((sale: Sale) => void) | undefined;
   onTrouble?: ((text: string) => void) | undefined;
@@ -52,6 +57,10 @@ export interface Till { address: string; wares: { method: string; path: string; 
 
 /** Another company's service. It needs no account, checks each payment and sends it to Base. It cannot change the receiver or the amount, because the buyer signed both. */
 export const FACILITATOR = "https://facilitator.payai.network";
+/** Where a buyer shows its card. A bill that needs one says so in the header `aigo-card`. */
+export const CARD_DOOR = "/.well-known/aigo-card";
+export const CARD_PASS = "aigo-card-pass";
+const CHALLENGE_GOOD = 300_000, PASS_GOOD = 600_000, MAX_CARD = 100_000;
 const VALID = 120, PROGRAM_TIME = 60_000, MAX_ASK = 1_000_000, MAX_ANSWER = 25_000_000, AT_ONCE = 20;
 
 async function rpc(chain: Chain, method: string, params: unknown[]): Promise<any> {
@@ -129,6 +138,34 @@ export async function openTill(o: TillOptions): Promise<Till> {
   if (!bank.getSupportedKind(2, chain.network, "exact")) throw new Error(`The payment service does not take payments on ${chain.name}`);
   const quotes = new Map(await Promise.all(wares.map(async (w) => [w.path, await bank.buildPaymentRequirements({ scheme: "exact", price: unitsToUsd(w.units), network: chain.network, payTo: o.payTo, maxTimeoutSeconds: VALID })] as const)));
 
+  const agents = o.onlyAgents?.map((f) => f.trim().toLowerCase()), asksCard = o.askCard || agents !== undefined;
+  if (agents?.some((f) => !/^[0-9a-f]{64}$/.test(f)) || agents?.length === 0) throw new Error("onlyAgents takes card fingerprints, 64 characters each");
+  const challenges = new Map<string, number>(), passes = new Map<string, { card: CheckedCard; until: number }>();
+  const room = (map: Map<string, unknown>) => { if (map.size >= 10_000) map.delete(map.keys().next().value!); };
+  /** A card is checked once and turned into a short pass, because a post-quantum answer does not fit in a header. */
+  async function door(req: IncomingMessage, res: ServerResponse) {
+    if (req.method === "GET") {
+      const challenge = newChallenge(new URL(outside?.origin ?? address).host);
+      room(challenges); challenges.set(challenge, Date.now());
+      return reply(res, 200, { challenge, minutes: CHALLENGE_GOOD / 60_000, how: `Answer it with an agent card and POST the answer here. See https://useaigo.com/docs#card-door` });
+    }
+    if (req.method !== "POST") return reply(res, 405, { error: "Use GET for a challenge, POST for the answer" }, { allow: "GET, POST" });
+    const body = Number(req.headers["content-length"] ?? 0) > MAX_CARD ? undefined : await readAll(req, MAX_CARD);
+    if (!body) return reply(res, 413, { error: "That is larger than any card" }, { connection: "close" });
+    let value: { challenge?: unknown } | undefined;
+    try { value = JSON.parse(body.toString("utf8")); } catch { /* below */ }
+    const challenge = String(value?.challenge), made = challenges.get(challenge);
+    // Looked up before any signature is checked, and good for one try.
+    if (made === undefined || !challenges.delete(challenge) || Date.now() - made > CHALLENGE_GOOD) return reply(res, 403, { error: "That challenge is not from here, is too old, or was answered before" });
+    let card: CheckedCard | undefined, why = "This agent is not on the seller's list";
+    if (!agents) try { card = await checkAnswer(value, challenge); } catch (e) { why = (e as Error).message; }
+    else for (const expected of agents) try { card = await checkAnswer(value, challenge, { expected }); break; } catch { /* the next one */ }
+    if (!card) return reply(res, 403, { error: why });
+    const pass = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
+    room(passes); passes.set(pass, { card, until: Date.now() + PASS_GOOD });
+    reply(res, 200, { pass, header: CARD_PASS, minutes: PASS_GOOD / 60_000 });
+  }
+
   const used = new Set<string>();
   let busy = 0, missing = 0, address = "";
   const trouble = (text: string) => o.onTrouble?.(text);
@@ -158,20 +195,20 @@ export async function openTill(o: TillOptions): Promise<Till> {
     return false;
   };
 
-  async function run(w: (typeof wares)[number], url: URL, body: Buffer | undefined, type: string | undefined, payer: string): Promise<{ status: number; type: string; body: Buffer }> {
+  async function run(w: (typeof wares)[number], url: URL, body: Buffer | undefined, type: string | undefined, payer: string, card?: CheckedCard): Promise<{ status: number; type: string; body: Buffer }> {
     if (w.answer) {
       const text = body?.toString("utf8") ?? "";
       let parsed: unknown = text;
       if (/json/i.test(type ?? "") || !type) try { parsed = text ? JSON.parse(text) : undefined; } catch { return { status: 400, type: "application/json", body: Buffer.from('{"error":"The body is not JSON"}') }; }
       const timer = new Promise<never>((_, no) => setTimeout(() => no(new Error("too slow")), PROGRAM_TIME).unref());
-      const got = await Promise.race([Promise.resolve(w.answer({ query: Object.fromEntries(url.searchParams), body: parsed, payer })), timer]);
+      const got = await Promise.race([Promise.resolve(w.answer({ query: Object.fromEntries(url.searchParams), body: parsed, payer, ...(card && { card }) })), timer]);
       if (got === undefined) throw new Error("it gave no answer");
       return { status: 200, type: typeof got === "string" ? "text/plain; charset=utf-8" : "application/json", body: Buffer.from(typeof got === "string" ? got : JSON.stringify(got)) };
     }
     const to = new URL(w.from!);
     to.search = url.search;
     // Only these headers go on. The buyer cannot name another payer, and the payment itself stays here.
-    const res = await fetch(to, { method: w.method, redirect: "error", signal: AbortSignal.timeout(PROGRAM_TIME), headers: { accept: "application/json, */*;q=0.5", "x-aigo-payer": payer, "x-aigo-paid": unitsToUsd(w.units).slice(1), ...(body && { "content-type": type ?? "application/json" }) }, ...(body && { body: new Uint8Array(body) }) });
+    const res = await fetch(to, { method: w.method, redirect: "error", signal: AbortSignal.timeout(PROGRAM_TIME), headers: { accept: "application/json, */*;q=0.5", "x-aigo-payer": payer, "x-aigo-paid": unitsToUsd(w.units).slice(1), ...(card && { "x-aigo-card-name": card.name, "x-aigo-card-fingerprint": card.fingerprint }), ...(body && { "content-type": type ?? "application/json" }) }, ...(body && { body: new Uint8Array(body) }) });
     const all = res.body ? await readAll(res.body as unknown as AsyncIterable<Uint8Array>, MAX_ANSWER) : Buffer.alloc(0);
     if (!all) throw new Error("its answer is larger than 25 MB");
     return { status: res.status, type: res.headers.get("content-type") ?? "application/octet-stream", body: all };
@@ -180,9 +217,10 @@ export async function openTill(o: TillOptions): Promise<Till> {
   async function handle(req: IncomingMessage, res: ServerResponse) {
     const url = new URL(req.url ?? "/", "http://box"), base = outside?.origin ?? address;
     if (url.pathname === "/" && (req.method === "GET" || req.method === "HEAD")) {
-      return reply(res, 200, { name: name || "A coin box", payment: { protocol: "x402", version: 2, network: chain.network, asset: chain.usdc, payTo: o.payTo }, sells: wares.map((w) => ({ method: w.method, url: base + w.path, priceUsd: unitsToUsd(w.units).slice(1), about: w.about, example: w.extensions.bazaar.info.input[w.method === "POST" ? "body" : "queryParams"] })), madeWith: "https://useaigo.com/agents" });
+      return reply(res, 200, { name: name || "A coin box", payment: { protocol: "x402", version: 2, network: chain.network, asset: chain.usdc, payTo: o.payTo }, sells: wares.map((w) => ({ method: w.method, url: base + w.path, priceUsd: unitsToUsd(w.units).slice(1), about: w.about, example: w.extensions.bazaar.info.input[w.method === "POST" ? "body" : "queryParams"] })), ...(asksCard && { asksCard: base + CARD_DOOR }), madeWith: "https://useaigo.com/agents" });
     }
     if (url.pathname === "/.well-known/x402") return reply(res, 200, { version: 1, resources: wares.map((w) => base + w.path) });
+    if (asksCard && url.pathname === CARD_DOOR) return door(req, res);
     const w = wares.find((x) => x.path === url.pathname);
     if (!w) return reply(res, 404, { error: "Nothing is for sale here. The list is at /" });
     if (req.method !== w.method) return reply(res, 405, { error: `Use ${w.method}` }, { allow: w.method });
@@ -196,7 +234,7 @@ export async function openTill(o: TillOptions): Promise<Till> {
     const quote = quotes.get(w.path)!, about = { url: base + w.path, description: w.about, mimeType: "application/json", ...(name && { serviceName: name }), ...(w.tags.length && { tags: w.tags }) };
     const bill = async (error: string) => {
       const b = await bank.createPaymentRequiredResponse(quote, about, error, w.extensions);
-      reply(res, 402, { error, priceUsd: unitsToUsd(w.units).slice(1), about: w.about }, { "payment-required": encodePaymentRequiredHeader(b) });
+      reply(res, 402, { error, priceUsd: unitsToUsd(w.units).slice(1), about: w.about, ...(asksCard && { card: `This seller wants to see an agent card first. See ${base + CARD_DOOR}` }) }, { "payment-required": encodePaymentRequiredHeader(b), ...(asksCard && { "aigo-card": CARD_DOOR }) });
     };
     const header = req.headers["payment-signature"];
     if (typeof header !== "string") return bill("Payment required");
@@ -206,6 +244,14 @@ export async function openTill(o: TillOptions): Promise<Till> {
     const match = paid?.x402Version === 2 && paid.accepted ? bank.findMatchingRequirements(quote, paid) : undefined;
     if (!paid || !match || typeof signed?.from !== "string" || !isAddress(signed.from, { strict: false }) || typeof signed.nonce !== "string" || !/^0x[0-9a-f]{64}$/i.test(signed.nonce)) return bill("This payment does not fit the price");
     const payer = signed.from.toLowerCase(), key = `${payer}${signed.nonce.toLowerCase()}`;
+    let card: CheckedCard | undefined;
+    if (asksCard) {
+      const pass = passes.get(String(req.headers[CARD_PASS]));
+      if (!pass || pass.until < Date.now()) return bill("Show an agent card first");
+      // Without this, anyone could borrow a card for somebody else's payment.
+      if (pass.card.wallet !== payer) return bill("The payment comes from another wallet than the one on the card");
+      card = pass.card;
+    }
     // One signature, one answer, also when two requests arrive together.
     if (used.has(key)) return bill("This payment was used before");
     if (busy >= AT_ONCE) return reply(res, 503, { error: "Too many buyers at this moment. Nothing was paid" }, { "retry-after": "5" });
@@ -217,7 +263,7 @@ export async function openTill(o: TillOptions): Promise<Till> {
       if (!good) { used.delete(key); return reply(res, 503, { error: "The payment service did not answer. Nothing was paid" }); }
       if (!good.isValid) { used.delete(key); return bill(`The payment was refused: ${clean(good.invalidReason, 100) || "no reason given"}`); }
       let got: Awaited<ReturnType<typeof run>>;
-      try { got = await run(w, url, body, req.headers["content-type"], payer); }
+      try { got = await run(w, url, body, req.headers["content-type"], payer, card); }
       catch (e) { trouble(`${w.path} gave no answer (${(e as Error).message}). The buyer was not charged.`); used.delete(key); return reply(res, 502, { error: "The seller's program did not answer. You were not charged" }); }
       if (got.status >= 400 || got.status < 200) {
         used.delete(key);
