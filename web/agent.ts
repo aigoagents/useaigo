@@ -23,7 +23,7 @@ import { guardServer, newToken } from "./guard-server.ts";
 import { Guard } from "./guard.ts";
 import { chain, home, limits, readKey, run, seal, site, walletFile } from "./home.ts";
 import { serveMcp } from "./mcp.ts";
-import type { AccountCheck, SellerCheck } from "./sdk.ts";
+import type { AccountCheck, SellerCheck, TokenCheck } from "./sdk.ts";
 import { askerOf, checkAnswer, checkCard, newChallenge } from "../src/card.ts";
 import { answerAs, cardFile, issueCard, savedCard } from "./card-file.ts";
 import { fingerprintOf, keyFileFor, readRecordKey, Recorder, verifyRecord } from "./record.ts";
@@ -37,6 +37,7 @@ Pays in ${chain.currency} on ${chain.name}${chain.live ? ". This is real money" 
   ${run} run --coin ETH --side long --leverage 5 --margin 100
   ${run} account <address>   check all open positions of a Hyperliquid account, $0.004
   ${run} check <address>     who really pays an x402 seller, read from Base, $0.006. Takes a web address or a 0x address
+  ${run} token <address>     can a token on Base be sold again? Tested without real money, $0.007. Also: --usd 200
   ${run} tickets    buy 20 private tickets for $0.02. aigo cannot tell which wallet bought them
   ${run} allow <address>   approve another x402 shop, after showing its price and who is paid
   ${run} pay <address>     buy from an approved shop. Also: --max 0.05, --method POST, --body '{"q":"x"}', --body @file.json, --out file
@@ -234,6 +235,19 @@ async function check(o: Order) {
   for (const n of d.notes) console.log(`  ${n}`);
   console.log("This is what Base shows, not a promise that the shop is good.");
 }
+/** Buys the test of a token. */
+async function token(address: string, usd: string | undefined) {
+  const l = limits(), key = readKey();
+  if (!key && !purseOf(l).left()) throw new Error(`No wallet yet. Run: ${run} wallet`);
+  const { data: d, transaction } = await createBuyer(site, key, l, console.log, seal)(`/v1/tools/token-check?${new URLSearchParams({ address, ...(usd !== undefined && { usd }) })}`) as { data: TokenCheck; transaction?: string };
+  if (transaction) console.log(`  ${chain.explorer}/tx/${transaction}`);
+  const back = (n: number | null) => (n === null ? "the sale fails" : `${n}% comes back`);
+  console.log(`Token: ${d.symbol ?? "no plain name"}, ${d.address}\nReading: ${d.reading}`);
+  if (d.tried.length) console.log(`Buy for $${d.testedUsd} and sell at once: ${back(d.comesBackPct)}. A day later: ${back(d.comesBackDayLaterPct)}`);
+  for (const t of d.tried) console.log(`  ${t.venue} against ${t.against}: ${t.bought ? back(t.comesBackPct) : "the purchase fails"}`);
+  for (const n of d.notes) console.log(`  ${n}`);
+  console.log("This was a simulation. It says nothing about tomorrow, and is not advice.");
+}
 function listShops() {
   const list = shopsOf(limits()).all();
   if (!list.length) console.log(`No shops yet. Approve one with: ${run} allow https://...`);
@@ -286,7 +300,7 @@ function skill(to = path.join(homedir(), ".claude", "skills"), force = false) {
 }
 
 try {
-  const { values, positionals } = parseArgs({ allowPositionals: true, options: { ...TOUR_OPTIONS, to: { type: "string" }, method: { type: "string" }, body: { type: "string" }, max: { type: "string" }, out: { type: "string" }, force: { type: "boolean" }, file: { type: "string" }, key: { type: "string" }, name: { type: "string" }, challenge: { type: "string" }, help: { type: "boolean", short: "h" } } });
+  const { values, positionals } = parseArgs({ allowPositionals: true, options: { ...TOUR_OPTIONS, to: { type: "string" }, method: { type: "string" }, body: { type: "string" }, max: { type: "string" }, out: { type: "string" }, force: { type: "boolean" }, file: { type: "string" }, key: { type: "string" }, usd: { type: "string" }, name: { type: "string" }, challenge: { type: "string" }, help: { type: "boolean", short: "h" } } });
   const [command, ...rest] = positionals;
   if (values.help || !command) console.log(HELP);
   else if (command === "allow" || command === "pay" || command === "check" || command === "block") {
@@ -296,6 +310,9 @@ try {
     else if (command === "check") await check(order(target, values));
     else if (command === "pay") await pay(order(target, values), values.max, values.out);
     else console.log(shopsOf(limits()).remove(target) ? `${target} is no longer approved.` : `${target} was not on the list.`);
+  } else if (command === "token") {
+    if (rest.length !== 1) throw new Error(`Name one token: ${run} token 0x...`);
+    await token(rest[0]!, values.usd);
   } else if (command === "account") {
     if (rest.length !== 1) throw new Error(`Name one account: ${run} account 0x...`);
     await account(rest[0]!);

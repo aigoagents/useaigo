@@ -69,6 +69,9 @@ console.log(mine.breaksFirst, mine.ifAllMarketsFall);
 
 const shop = await aigo.sellerCheck({ address: "0x..." }); // payTo in an x402 price
 console.log(shop.reading, shop.buyers, shop.traced.paidBySellerFirst);
+
+const token = await aigo.tokenCheck({ address: "0x...", usd: 50 }); // bought and sold in a simulation on Base
+console.log(token.reading, token.comesBackPct);
 ```
 
 | Call | Price |
@@ -80,6 +83,7 @@ console.log(shop.reading, shop.buyers, shop.traced.paidBySellerFirst);
 | `orderCost({ coin, side, usd })` | $0.003 |
 | `accountCheck({ address })` | $0.004 |
 | `sellerCheck({ address })` | $0.006 |
+| `tokenCheck({ address, usd })` | $0.007 |
 | `buyTickets()` | $0.02 for 20 |
 | `pay(url, { method, body, maxUsd })` | set by the shop |
 | `shops()` | free |
@@ -99,6 +103,24 @@ npx useaigo tickets   # 20 tickets for $0.02
 ```
 
 Tickets pay for later answers without a wallet, and aigo cannot tell which wallet bought them. They hide you among other buyers, not from everyone: wait between buying and using, and remember that network addresses still show. The post-quantum library has had no outside audit yet. See [useaigo.com/sealed](https://useaigo.com/sealed).
+
+## Token check
+
+Can a token on Base be sold again? aigo buys it and sells it back in a simulation on the real pools, and throws it away. No real money moves.
+
+```
+npx useaigo token 0x9d5E07464395e0fB23A117DEfb2af3eba61cb601 --usd 50   # $0.007
+```
+
+Free in your browser at [useaigo.com/tokens](https://useaigo.com/tokens). It describes one moment: an owner can change things tomorrow, and a contract written to spot a test could still fool it. [What it tries and what it misses](https://useaigo.com/docs#token-check)
+
+## Nothing to install
+
+The free checks (tokens, sellers, agent cards) are also an MCP server at one address. It holds no wallet and can spend nothing.
+
+```
+claude mcp add --transport http aigo-free https://useaigo.com/mcp
+```
 
 ## Agent card
 

@@ -125,6 +125,31 @@ export interface SellerCheck {
   notes: string[];
   method: string;
 }
+/** Fixed rules over one test in a simulation. It describes the test and is no recommendation. */
+export type TokenReading = "no pool found" | "cannot be bought" | "cannot be sold" | "locks after buying" | "opens later" | "almost nothing comes back" | "costs a lot" | "comes back";
+export interface TokenCheck {
+  address: string;
+  /** Chosen by the token itself. null when it is not short plain text. */
+  symbol: string | null;
+  reading: TokenReading;
+  testedUsd: number;
+  /** Of the money put in, sold two seconds later through the best pool. null when the sale fails. */
+  comesBackPct: number | null;
+  comesBackUsd: number | null;
+  comesBackDayLaterPct: number | null;
+  /** What the token takes out of each transfer, on top of the pool's fee. */
+  tokenKeeps: { buyingPct: number; sellingPct: number };
+  pools: { found: number; fullestUsd: number };
+  /** Up to three pools, best result first. */
+  tried: { venue: string; against: string; pool: string; bought: boolean; comesBackPct: number | null; comesBackDayLaterPct: number | null }[];
+  madeAt: string;
+  codeCanChange: boolean;
+  owner: string | null;
+  block: number;
+  testedAt: string;
+  notes: string[];
+  method: string;
+}
 /** aigo's signature under what it delivered, to whom and when. Check one at useaigo.com/proof. */
 export interface Receipt {
   format: string;
@@ -180,6 +205,8 @@ export interface Aigo {
   accountCheck(query: { address: string }): Promise<Paid<AccountCheck>>;
   /** $0.006. Who really pays an x402 seller, read from Base. The address is `payTo` in its price. */
   sellerCheck(query: { address: string }): Promise<Paid<SellerCheck>>;
+  /** $0.007. Buys and sells a token on Base in a simulation, to see how much comes back. No real money moves. Default size $50. */
+  tokenCheck(query: { address: string; usd?: number }): Promise<Paid<TokenCheck>>;
   /** $0.02 for 20 tickets. Later answers use them up, $0.001 each, and aigo cannot tell which wallet bought them. */
   buyTickets(): Promise<{ bought: number; left: number; transaction: string | undefined }>;
   /** Free. Tickets on this computer that are not used yet. */
@@ -222,6 +249,7 @@ export function createAigo(options: AigoOptions = {}): Aigo {
     orderCost: (query) => buy("/v1/tools/order-cost", query),
     accountCheck: (query) => buy("/v1/tools/account-check", query),
     sellerCheck: (query) => buy("/v1/tools/seller-check", query),
+    tokenCheck: (query) => buy("/v1/tools/token-check", query),
     buyTickets: () => buyer(true).buyTickets(),
     ticketsLeft: () => purseOf(limits).left(),
     async pay(url, { method, body, maxUsd } = {}) {

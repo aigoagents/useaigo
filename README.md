@@ -79,6 +79,7 @@ You can see what each side learns at [useaigo.com/sealed](https://useaigo.com/se
 | How are the record and receipts checked? | `web/record-check.ts`, `web/receipt-check.ts` |
 | How does an agent show who it is? | `src/card.ts`, `web/card-file.ts` |
 | How is a seller checked? | `src/seller.ts` |
+| How is a token bought and sold without real money? | `src/token.ts` |
 | How does Guard see that two accounts are tied? | `web/footprint.ts` for Hyperliquid, `src/origin.ts` and `src/funding.ts` for Base |
 
 ## Build and test

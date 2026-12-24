@@ -4,9 +4,10 @@ import { analyze, checkPosition, MIN_CANDLES, round } from "./analysis.ts";
 import { BOOK_STEPS, orderCost } from "./depth.ts";
 import { UnsupportedAccount, UpstreamError, type Book, type Candle, type Market, type MarketSource } from "./market.ts";
 import { checkSeller, type SellerRecord } from "./seller.ts";
+import { checkToken, NotAToken, type TokenTest } from "./token.ts";
 
 /** Everything the answers are made from: the exchange, and USDC payments on Base. */
-export interface Source extends MarketSource { seller(address: string): Promise<SellerRecord> }
+export interface Source extends MarketSource { seller(address: string): Promise<SellerRecord>; token(address: string, usd: number): Promise<TokenTest> }
 
 export class RequestError extends Error {
   status: number;
@@ -14,7 +15,7 @@ export class RequestError extends Error {
 }
 
 export interface Product {
-  id: "data" | "analysis" | "tool" | "depth" | "account" | "seller";
+  id: "data" | "analysis" | "tool" | "depth" | "account" | "seller" | "token";
   name: string;
   path: string;
   priceUsd: string;
@@ -78,8 +79,20 @@ const AccountQuery = z.strictObject({
 const SellerQuery = z.strictObject({
   address: z.string().regex(/^0x[0-9a-fA-F]{40}$/, "must be a wallet address, 0x and 40 characters").describe("The address that gets the money, called payTo in an x402 price"),
 });
+const TokenQuery = z.strictObject({
+  address: z.string().regex(/^0x[0-9a-fA-F]{40}$/, "must be a contract address, 0x and 40 characters").describe("The token's contract on Base"),
+  usd: z.coerce.number().min(1).max(100_000).default(50).describe("How much to buy and sell in the test, in USD. No real money moves"),
+});
 /** A payment is signed for 60 seconds. An answer that takes longer than this could no longer be paid for. */
 const PATIENCE_MS = 40_000;
+
+/** Work on Base takes seconds, so it runs once the payment is checked. If it fails or is too slow, nothing is charged. */
+async function inTime<T>(work: Promise<T>, what: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, no) => { timer = setTimeout(() => no(new UpstreamError(`Base is slow right now and this ${what} is still being read. Ask again in a minute`)), PATIENCE_MS); });
+  const read = work.catch((cause: Error) => { throw cause instanceof NotAToken ? new RequestError(422, cause.message) : new UpstreamError(cause.message.startsWith("Too many") ? cause.message : "Base did not answer", { cause }); });
+  try { return await Promise.race([read, late]); } finally { clearTimeout(timer); }
+}
 
 const sorters: Record<z.infer<typeof DataQuery>["sort"], (m: Market) => number> = {
   volume: (m) => m.volume24hUsd,
@@ -126,6 +139,11 @@ const SOLD: SellerRecord = {
   address: TILL.toLowerCase(), from: Date.UTC(2026, 11, 16, 12), to: Date.UTC(2026, 11, 23, 12),
   payments: Array.from({ length: 60 }, (_, i) => ({ buyer: who(1 + (i * i) % 23), usd: 0.01, order: 100 + i, at: Date.UTC(2026, 11, 17, i), transaction: `0x${i}` })),
   sampled: Array.from({ length: 12 }, (_, i) => who(1 + i)), arrivals: [{ from: TILL.toLowerCase(), to: who(1), order: 50 }], contracts: [], signed: { checked: 20, signed: 20 }, agentIds: 0,
+};
+/** $AIGO, so the example holds aigo's own token to the same test. The numbers have its shape on 2026-12-24. */
+const BOUGHT: TokenTest = {
+  address: "0x9d5e07464395e0fb23a117defb2af3eba61cb601", symbol: "AIGO", usd: 50, pools: 3, fullestUsd: 6223.3, bornAt: Date.UTC(2026, 11, 23, 5, 43, 21), changeable: false, owner: null, block: 74_423_292, at: Date.UTC(2026, 11, 24, 1, 0),
+  tries: [{ venue: "Uniswap v4", against: "ETH", pool: "0xf2a736c03c2704b33d84a126f4c98ac62f24e270fb0cabaeace27e8dac95f71f", bought: true, now: 0.9409, dayLater: 0.9409, keepsBuying: 0, keepsSelling: 0 }],
 };
 const answer = (p: Pick<Product, "id">, data: object) => ({ product: p.id, asOf: "2026-12-23T12:00:00.000Z", ...data, notice: "Market information only, not financial advice." });
 
@@ -239,13 +257,23 @@ export const products: Product[] = [
     example: `/v1/tools/seller-check?address=${TILL}`,
     async prepare(query, source) {
       const { address } = parse(SellerQuery, query);
-      // Reading a week of Base takes seconds, so it starts once the payment is checked. If it fails, nothing is charged.
-      return async () => {
-        let timer: NodeJS.Timeout | undefined;
-        const late = new Promise<never>((_, no) => { timer = setTimeout(() => no(new UpstreamError("Base is slow right now and this seller is still being read. Ask again in a minute")), PATIENCE_MS); });
-        const read = source.seller(address).catch((cause: Error) => { throw new UpstreamError(cause.message.startsWith("Too many") ? cause.message : "Base did not answer", { cause }); });
-        try { return checkSeller(await Promise.race([read, late])); } finally { clearTimeout(timer); }
-      };
+      return async () => checkSeller(await inTime(source.seller(address), "seller"));
+    },
+  },
+  {
+    id: "token",
+    name: "Token check",
+    path: "/v1/tools/token-check",
+    priceUsd: "0.007",
+    description: "aigo: can this token on Base be sold again? Buys it with made-up money and sells it back, two seconds and a day later, in a simulation on real pools that is thrown away. Says how much comes back, what the token itself keeps, how full its pools are, how old it is and if its code can change. Covers Uniswap v2, v3 and v4, Aerodrome and PancakeSwap. Useful before an agent buys a token it does not know. Places no trades, and is not a recommendation.",
+    tags: ["base", "token", "honeypot", "swap", "risk"],
+    sample: { input: { address: BOUGHT.address, usd: 50 }, output: answer({ id: "token" }, checkToken(BOUGHT)) },
+    query: TokenQuery,
+    params: { address: "the token's contract on Base, 0x and 40 characters", usd: "size of the test in USD, 1 to 100,000 (default 50)" },
+    example: `/v1/tools/token-check?address=${BOUGHT.address}`,
+    async prepare(query, source) {
+      const { address, usd } = parse(TokenQuery, query);
+      return async () => checkToken(await inTime(source.token(address, usd), "token"));
     },
   },
 ];
