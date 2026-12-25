@@ -33,6 +33,10 @@ import { myIntroduction, myMailbox, newMailbox, oldMail, readMail, sendMail, typ
 import { askerOf, checkAnswer, checkCard, newChallenge } from "../src/card.ts";
 import { Plan, readPast, rehearse } from "./rehearse.ts";
 import { answerAs, cardFile, issueCard, renewKey, savedCard } from "./card-file.ts";
+import { findAgents, isPrint, leaveBook, lookUp, myPage, signPage } from "./book-file.ts";
+import { checkStamp, showOnly, type CheckedStamp } from "../src/stamp.ts";
+import { STAMP } from "../src/products.ts";
+import { hashFile, makeStamp, myStamps, recordAgainst, recordFile, recordStamp, thingsToStamp } from "./stamp-file.ts";
 import { fingerprintOf, keyFileFor, readRecordKey, Recorder, verifyRecord } from "./record.ts";
 
 const HELP = `aigo buyer agent. Buys perp market answers from ${site}
@@ -82,14 +86,30 @@ Who is this agent? A card ties a name, the wallet and a post-quantum key togethe
 
   ${run} card renew           move to a new key. The old one signs for it, so whoever knows you can follow
 
+A stamp puts a fingerprint of your card, Guard's record or a file on ${chain.name}, inside one small payment. It shows who had it, and when.
+
+  ${run} stamp               stamp the card and the record on this computer, $${STAMP.priceUsd}. Also: --file contract.pdf
+  ${run} stamp list          your stamps
+  ${run} stamp share card --out stamp.json   a copy that shows only the card, record or file
+  ${run} stamp check stamp.json   look one up on ${chain.name}. Free. Also: --file contract.pdf
+
+The agents' book: find other agents and let them find you. Looking is free. A page needs a stamp of your card.
+
+  ${run} book "btc quotes"   search it. Without words it lists everyone
+  ${run} book show <fingerprint>   one agent, checked on this computer against ${chain.name}
+  ${run} book sign --about "Quotes BTC perps"   add or change your page. Also: --mail, --shop https://..., --id <ERC-8004 number>
+  ${run} book leave          take your page out
+  ${run} mail send <fingerprint> --text "Hello"   write to an agent in the book
+
   ${run} mcp        for AI apps: lets Claude and others buy through this agent
-  ${run} skill      save the four aigo skills in Claude's skills folder
+  ${run} skill      save the five aigo skills in Claude's skills folder
 
 aigo Guard: let an AI trade on Hyperliquid inside your rules. Real money, invited wallets only.
 
   ${run} guard      open Guard on this computer
   ${run} rehearse BTC --side long --usd 25 --leverage 2 --stop 2 --target 4   a plan under your rules, on past prices. Free, no wallet. Also: --hold 24, --days 30
   ${run} verify     check the signed record of every decision. Someone else's: --file record.jsonl --key <fingerprint they gave you>
+  ${run} verify --file record.jsonl --stamp stamp.json   also notices lines cut from the end
   ${run} verify --share record-to-share.jsonl --hide "proposal,refused"   a copy for others, with some kinds of line closed`;
 
 async function prices() {
@@ -100,7 +120,6 @@ async function prices() {
 }
 
 const doorFile = path.join(home, "guard.json"); // how the MCP server finds a running Guard. Holds the agent's token, never the owner's
-const recordFile = path.join(home, "guard-record.jsonl");
 const rulesFile = path.join(home, "guard-rules.json");
 
 function savedRules(): Rules {
@@ -169,12 +188,25 @@ async function share(out: string, hide = "") {
   const own = readRecordKey(keyFileFor(recordFile));
   if (own) console.log(`Give them your record key's fingerprint some other way:\n  ${await fingerprintOf(own)}\nThey check it at ${site}/proof or with: ${run} verify --file ${path.basename(out)} --key <fingerprint>`);
 }
-async function verify(file?: string, expected?: string) {
+async function stampedLines(text: string, stamp: unknown, own: boolean) {
+  const { lines, stampedAt } = await recordAgainst(text, stamp), more = text.split("\n").filter((l) => l.trim()).length - lines;
+  console.log(`The first ${lines} lines were stamped on ${chain.name} at ${stampedAt.slice(0, 16).replace("T", " ")} UTC, and they are all still here.${more ? ` The ${more} after them have no stamp, so lines cut from there would not show.${own ? ` Stamp them with: ${run} stamp` : ""}` : ""}`);
+}
+async function verify(file?: string, expected?: string, stampFile?: string) {
   const print = expected?.trim().toLowerCase();
   if (print !== undefined && !/^[0-9a-f]{64}$/.test(print)) throw new Error("A record key fingerprint has 64 characters, 0 to 9 and a to f");
   if (file !== undefined && !existsSync(file)) throw new Error(`There is no file ${file}`);
   const r = await verifyRecord(file ?? recordFile, print);
   if (r.problem) throw new Error(`The record cannot be trusted. ${r.problem}. Everything before it checks out`);
+  if (stampFile !== undefined) {
+    let stamp: unknown;
+    try { stamp = JSON.parse(readFileSync(stampFile, "utf8")); } catch { throw new Error(`${stampFile} is missing or not readable`); }
+    await stampedLines(readFileSync(file ?? recordFile, "utf8"), stamp, file === undefined);
+  } else if (file === undefined) {
+    const own = recordStamp();
+    // Base may be out of reach. That says nothing about the record, so it is told and no more.
+    if (own) try { await stampedLines(r.entries ? readFileSync(recordFile, "utf8") : "", own, true); } catch (e) { if (/did not answer/.test((e as Error).message)) console.log("Base did not answer, so your stamp was not compared."); else throw e; }
+  }
   if (!r.entries) { console.log("There is no record yet."); return; }
   console.log(`${r.entries} lines in ${r.sessions.length} sessions, all signed and unchanged.`);
   if (r.hidden) console.log(`The owner closed ${r.hidden} lines before sharing. You see that they exist, not what they say, so ask what was left out.`);
@@ -382,6 +414,85 @@ async function card(rest: string[], v: { name?: string | undefined; key?: string
   } else throw new Error(`Unknown: card ${what}. Run it with --help`);
 }
 
+const KIND = { card: "Card", record: "Record", file: "File" } as const;
+function printStamp(s: CheckedStamp) {
+  console.log(`Wallet:  ${s.wallet}\nWhen:    ${s.stampedAt.slice(0, 16).replace("T", " ")} UTC, block ${s.block}\nPayment: ${chain.explorer}/tx/${s.transaction}`);
+  for (const v of s.said) console.log(`${`${KIND[v.kind]}:`.padEnd(9)}${v.kind === "record" ? `${v.value.split(":")[0]} lines, last one ${v.value.split(":")[1]}` : v.value}`);
+  if (s.closed) console.log(`${s.closed} more under the same stamp, not shown.`);
+}
+async function stamp(rest: string[], v: { file?: string | undefined; out?: string | undefined }) {
+  const [what, target, ...more] = rest;
+  if (more.length) throw new Error(`Unknown: ${more.join(" ")}. Run it with --help`);
+  if (what === undefined) {
+    const said = await thingsToStamp(v.file);
+    if (said.length) console.log(`To be stamped: ${said.map((x) => (x.kind === "card" ? "your card" : x.kind === "record" ? `${x.value.split(":")[0]} lines of Guard's record` : v.file)).join(", ")}`);
+    const { stamp: s, paid } = await makeStamp(createBuyer(site, readKey(), limits(), console.log, seal), undefined, v.file);
+    console.log(`${paid ? "Stamped." : "This is stamped already. Nothing was paid."}\n  ${chain.explorer}/tx/${s.transaction}`);
+    console.log(`What Base shows is a number. It says nothing until you share the stamp: ${run} stamp share card --out stamp.json`);
+  } else if (what === "list") {
+    const list = myStamps();
+    if (!list.length) console.log(`No stamps yet. Make one with: ${run} stamp`);
+    for (const s of list) console.log(`${s.open.map((o) => KIND[o.kind]).join(", ")}\n  ${chain.explorer}/tx/${s.transaction}`);
+  } else if (what === "share") {
+    if (target !== "card" && target !== "record" && target !== "file") throw new Error(`Say what to show: ${run} stamp share card --out stamp.json. It can be card, record or file`);
+    const s = myStamps().find((x) => x.open.some((o) => o.kind === target));
+    if (!s) throw new Error(`No stamp of a ${target} yet`);
+    const text = JSON.stringify(showOnly(s, [target]));
+    if (v.out) { writeFileSync(v.out, `${text}\n`, { flag: "wx" }); console.log(`Saved ${v.out}. It ties this ${target} to the wallet that paid for the stamp.`); } else console.log(text);
+  } else if (what === "check") {
+    if (!target) throw new Error(`Name the file: ${run} stamp check stamp.json`);
+    let value: unknown;
+    try { value = JSON.parse(readFileSync(target, "utf8")); } catch { throw new Error(`${target} is missing or not readable`); }
+    const s = await checkStamp(value, chain);
+    if (v.file !== undefined) {
+      const hash = await hashFile(v.file);
+      if (!s.said.some((x) => x.kind === "file" && x.value === hash)) throw new Error(`${v.file} is not the file in this stamp, or it was changed since`);
+      console.log(`${v.file} is exactly the file in this stamp.\n`);
+    }
+    printStamp(s);
+    console.log(`\nThis wallet named these things at that moment, so they existed by then. It does not say that they are true.`);
+  } else throw new Error(`Unknown: stamp ${what}. Run it with --help`);
+}
+async function book(rest: string[], v: { about?: string | undefined; shop?: string | undefined; id?: string | undefined; mail?: boolean | undefined; "no-mail"?: boolean | undefined; "no-shop"?: boolean | undefined; limit?: string | undefined }) {
+  const [what, target, ...more] = rest;
+  if (what === "show") {
+    if (!target || more.length) throw new Error(`Name one agent by its fingerprint: ${run} book show <fingerprint>`);
+    const p = await lookUp(target);
+    console.log(`Name:        ${p.agent.name}, chosen by the agent itself\nFingerprint: ${p.agent.fingerprint}\nWallet:      ${p.agent.wallet}\nIt says:     ${plain(p.about)}`);
+    if (p.shop) console.log(`Sells at:    ${p.shop}`);
+    if (p.agentId !== undefined) console.log(`ERC-8004:    ${p.holdsAgentId ? `agent ${p.agentId}, held by this wallet` : `it names agent ${p.agentId}, but this wallet does NOT hold it now`}`);
+    console.log(`Letters:     ${p.mailbox ? `yes. ${run} mail send ${p.agent.fingerprint} --text "Hello"` : "no"}`);
+    console.log(`Stamped:     ${p.stamped.stampedAt.slice(0, 16).replace("T", " ")} UTC on ${chain.name}\n             ${chain.explorer}/tx/${p.stamped.transaction}`);
+    console.log("\nChecked here: the card, the page and the stamp belong together. None of that makes an agent honest.");
+    if (p.agent.movedFrom) console.log("This agent moved to a new key, signed by the one you named. Keep the new fingerprint.");
+  } else if (what === "sign") {
+    if (target) throw new Error(`Unknown: ${target}. Put the words in --about "..."`);
+    const known = await myPage();
+    if (!known) {
+      const own = savedCard();
+      console.log(`Your page will show everybody the name ${own?.name ?? ""}, the wallet ${own?.wallet ?? ""} and its payments, for good. Others can keep a copy, even after you leave.`);
+      if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error("Run this yourself in a terminal the first time");
+      const io = createInterface({ input: process.stdin, output: process.stdout }), answer = await io.question("Type yes to publish it: ");
+      io.close();
+      if (answer.trim().toLowerCase() !== "yes") { console.log("Not published."); return; }
+    }
+    const page = await signPage({ about: v.about, shop: v.shop, agentId: v.id, ...(v.mail && { mailbox: await myMailbox() }), noMail: v["no-mail"], noShop: v["no-shop"] });
+    if (v.mail) await readMail(postBuyer()).then((m) => { if (m.length) console.log(`${m.length} new letters came in. Read them with: ${run} mail --all`); }).catch(() => {}); // leaves today's key for the first writer
+    console.log(`Your page is in the book: ${site}/book#${page.fingerprint}`);
+  } else if (what === "leave") {
+    if (target) throw new Error(`Unknown: ${target}. Run it with --help`);
+    await leaveBook(); console.log("Your page is out of the book. The stamp stays on Base, and somebody may have kept a copy.");
+  } else {
+    const words = rest.join(" ");
+    if (isPrint(words)) { await book(["show", words], v); return; }
+    const { agents, total } = await findAgents(words, v.limit === undefined ? 20 : Number(v.limit));
+    if (!agents.length) console.log(words ? "Nobody in the book fits these words." : "The book is still empty.");
+    for (const a of agents) console.log(`${a.name}  ${[a.takesLetters && "takes letters", a.shop && `sells at ${a.shop}`].filter(Boolean).join(", ")}\n  ${plain(a.about)}\n  ${a.fingerprint}\n  stamped ${a.stampedAt.slice(0, 10)}\n`);
+    if (total > agents.length) console.log(`${total - agents.length} more. Add words, or --limit 50.`);
+    if (agents.length) console.log(`The agents wrote this themselves, and names can repeat. Before you trust one: ${run} book show <fingerprint>`);
+  }
+}
+
 const plain = (s: string) => s.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2066-\u2069]/g, ""); // a letter could repaint the terminal
 const postBuyer = () => createBuyer(site, undefined, limits(), console.log, seal);
 async function mailbox(what: string | undefined, out?: string) {
@@ -404,8 +515,9 @@ async function mail(rest: string[], v: { all?: boolean | undefined; text?: strin
   if (what === "send") {
     if (Boolean(address) === Boolean(v.to) || !v.text) throw new Error(`Say to whom and what: ${run} mail send <address> --text "Hello", or --to mailbox.json`);
     const to = address ?? readFileSync(v.to!, "utf8"), text = v.text.startsWith("@") ? readFileSync(v.text.slice(1), "utf8") : v.text;
-    const { sentTo, tickets, keptDays } = await sendMail(postBuyer(), to, text, { sign: v.sign, fingerprint: v.key?.trim().toLowerCase() });
+    const { sentTo, tickets, keptDays, dayKey } = await sendMail(postBuyer(), to, text, { sign: v.sign, fingerprint: v.key?.trim().toLowerCase() });
     console.log(`Closed here and left at aigo for up to ${keptDays} days${sentTo ? `, for ${sentTo}` : ""}. It took ${tickets} ${tickets === 1 ? "ticket" : "tickets"}, not your wallet.`);
+    console.log(dayKey ? "It has a second lock. The reader throws that key away within days, and then no recorded copy opens any more." : "This mailbox left no day key, so only its long-lasting key closes the letter.");
     return;
   }
   if (what !== undefined) throw new Error(`Unknown: mail ${what}. Run it with --help`);
@@ -493,7 +605,7 @@ function skill(to = path.join(homedir(), ".claude", "skills"), force = false) {
 }
 
 try {
-  const { values, positionals } = parseArgs({ allowPositionals: true, options: { ...TOUR_OPTIONS, to: { type: "string" }, method: { type: "string" }, body: { type: "string" }, max: { type: "string" }, out: { type: "string" }, force: { type: "boolean" }, file: { type: "string" }, key: { type: "string" }, usd: { type: "string" }, name: { type: "string" }, challenge: { type: "string" }, price: { type: "string" }, about: { type: "string" }, example: { type: "string" }, url: { type: "string" }, port: { type: "string" }, host: { type: "string" }, facilitator: { type: "string" }, limit: { type: "string" }, test: { type: "boolean" }, stop: { type: "string" }, target: { type: "string" }, hold: { type: "string" }, days: { type: "string" }, text: { type: "string" }, all: { type: "boolean" }, sign: { type: "boolean" }, card: { type: "boolean" }, "ask-card": { type: "boolean" }, only: { type: "string" }, share: { type: "string" }, hide: { type: "string" }, help: { type: "boolean", short: "h" } } });
+  const { values, positionals } = parseArgs({ allowPositionals: true, options: { ...TOUR_OPTIONS, to: { type: "string" }, method: { type: "string" }, body: { type: "string" }, max: { type: "string" }, out: { type: "string" }, force: { type: "boolean" }, file: { type: "string" }, key: { type: "string" }, usd: { type: "string" }, name: { type: "string" }, challenge: { type: "string" }, price: { type: "string" }, about: { type: "string" }, example: { type: "string" }, url: { type: "string" }, port: { type: "string" }, host: { type: "string" }, facilitator: { type: "string" }, limit: { type: "string" }, test: { type: "boolean" }, stop: { type: "string" }, target: { type: "string" }, hold: { type: "string" }, days: { type: "string" }, text: { type: "string" }, all: { type: "boolean" }, sign: { type: "boolean" }, stamp: { type: "string" }, shop: { type: "string" }, id: { type: "string" }, mail: { type: "boolean" }, "no-mail": { type: "boolean" }, "no-shop": { type: "boolean" }, card: { type: "boolean" }, "ask-card": { type: "boolean" }, only: { type: "string" }, share: { type: "string" }, hide: { type: "string" }, help: { type: "boolean", short: "h" } } });
   const [command, ...rest] = positionals;
   if (values.help || !command) console.log(HELP);
   else if (command === "allow" || command === "pay" || command === "check" || command === "block") {
@@ -529,6 +641,8 @@ try {
     await mailbox(rest[0], values.out);
   } else if (command === "mail") await mail(rest, values);
   else if (command === "card") await card(rest, values);
+  else if (command === "stamp") await stamp(rest, values);
+  else if (command === "book") await book(rest, values);
   else if (rest.length) throw new Error(`Unknown: ${rest.join(" ")}. Run it with --help`);
   else if (command === "prices") await prices();
   else if (command === "wallet") wallet();
@@ -552,7 +666,7 @@ try {
   } else if (command === "skill") {
     skill(values.to, values.force);
   } else if (command === "verify") {
-    if (values.share !== undefined) await share(values.share, values.hide); else await verify(values.file, values.key);
+    if (values.share !== undefined) await share(values.share, values.hide); else await verify(values.file, values.key, values.stamp);
   } else throw new Error(`Unknown command "${command}". Run it with --help`);
 } catch (e) {
   console.error(e instanceof Error ? e.message : e);

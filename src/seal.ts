@@ -19,12 +19,21 @@ export const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padSta
 /* ---------- aigo's identity: ML-DSA-65 (FIPS 204) ---------- */
 
 // Each kind of message has its own context, so a signature under one can never pass as the other.
-const KEYS = { context: utf8("aigo keys v1") }, ANSWER = { context: utf8("aigo answer v1") };
+const KEYS = { context: utf8("aigo keys v1") }, ANSWER = { context: utf8("aigo answer v1") }, RECEIPT = { context: utf8("aigo receipt v1") };
 export const identityFrom = (seed: Uint8Array) => dsa.keygen(seed);
 export const fingerprint = async (identity: string) => hex(await sha256(unb64(identity)));
 export const signAnswer = (body: string, secretKey: Uint8Array) => b64(dsa.sign(utf8(body), secretKey, ANSWER));
 export function answerIsSigned(body: string, signature: string, identity: string): boolean {
   try { return dsa.verify(unb64(signature), utf8(body), unb64(identity), ANSWER); } catch { return false; }
+}
+
+/** What an x402 receipt says, in one fixed order. */
+export interface ReceiptWords { version: number; network: string; resourceUrl: string; payer: string; issuedAt: number; transaction: string }
+const receiptText = (p: ReceiptWords) => utf8(JSON.stringify([p.version, p.network, p.resourceUrl, p.payer, p.issuedAt, p.transaction]));
+/** The second signature on a receipt, next to the wallet kind that x402 asks for. */
+export const signReceipt = (p: ReceiptWords, secretKey: Uint8Array) => b64(dsa.sign(receiptText(p), secretKey, RECEIPT));
+export function receiptIsSigned(p: ReceiptWords, signature: string, identity: string): boolean {
+  try { return dsa.verify(unb64(signature, 3309), receiptText(p), unb64(identity, 1952), RECEIPT); } catch { return false; }
 }
 
 export interface Keys {

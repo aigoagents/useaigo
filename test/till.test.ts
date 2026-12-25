@@ -136,6 +136,7 @@ describe("the coin box", () => {
     assert.equal((await fetch(`${t.address}/shout`, { method: "POST", headers, body: "{" })).status, 400);
     assert.equal((await fetch(`${t.address}/shout`, { method: "POST", headers, body: "{}" })).status, 502);
     assert.equal((await fetch(`${t.address}/shout`, { method: "POST", headers, body: "x".repeat(1_000_001) })).status, 413);
+    for (let i = 0; i < 15; i++) assert.match(await (await fetch(`${t.address}/shout`, { method: "POST", headers, body: "x".repeat(5_000_000) })).text(), /larger than 1 MB/); // the reason arrives every time
     assert.equal(settles, 1);
     assert.equal((await fetch(`${t.address}/shout`)).status, 405);
   });

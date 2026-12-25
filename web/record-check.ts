@@ -50,6 +50,8 @@ export interface Checked {
   /** Lines the owner closed before sharing. */
   hidden: number;
   sessions: { owner: string; key: string; at: string; recordKey?: string }[];
+  /** Hash of the last good line. A stamp on Base names it, so that lines cut from the end are noticed too. */
+  last: string;
   problem?: string;
 }
 
@@ -62,7 +64,7 @@ export async function checkRecord(text: string, expected?: string): Promise<Chec
   const sessions: Checked["sessions"] = [];
   let prev = FIRST, n = 0, quantum = 0, hidden = 0, current: string | undefined;
   for (const line of text.split("\n").filter((l) => l.trim())) {
-    const bad = (problem: string) => ({ entries: n, quantum, hidden, sessions, problem: `Line ${n + 1}: ${problem}` });
+    const bad = (problem: string) => ({ entries: n, quantum, hidden, sessions, last: prev, problem: `Line ${n + 1}: ${problem}` });
     let e: Entry;
     try { e = JSON.parse(line) as Entry; if (!e || typeof e !== "object") throw new Error("shape"); } catch { return bad("it is not readable"); }
     if ((e as unknown as Closed).hidden === true) {
@@ -98,7 +100,7 @@ export async function checkRecord(text: string, expected?: string): Promise<Chec
     if (current !== undefined) quantum++;
     prev = hash; n++;
   }
-  return { entries: n, quantum, hidden, sessions };
+  return { entries: n, quantum, hidden, sessions, last: prev };
 }
 
 /** Kinds of line the owner may close. The first line of a session stays open: without it nobody could check the rest. */

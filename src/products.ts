@@ -336,3 +336,5 @@ export const products: Product[] = [
 export const sealedPath = (p: Pick<Product, "id">) => `/v1/sealed/${p.id}`;
 /** No single answer but a week of looking, so it has a door of its own and is only sold closed. */
 export const WATCH = { id: "watch", name: "Tap on the shoulder", path: "/v1/sealed/watch", priceUsd: "0.012", days: 7, letters: 10 } as const;
+/** Not an answer but a mark on Base: the payment itself is what the buyer wants. Paid by wallet only, because it is there to be seen. */
+export const STAMP = { id: "stamp", name: "Stamp on Base", path: "/v1/stamp", priceUsd: "0.011" } as const;

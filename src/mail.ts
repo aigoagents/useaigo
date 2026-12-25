@@ -52,39 +52,64 @@ interface Inside { text: string; at: string; from?: { card: AgentCard; signature
 /** What the sender signs names the box it is for. The reader cannot pass it on to somebody else as if it were meant for them. */
 const signedText = (box: string, print: string, at: string, text: string) => utf8(JSON.stringify({ to: box, from: print, at, text }));
 
+/* A day key is a second lock on a letter. The mailbox's own key stays the same for as long as the address does, so on its own it would open
+   every letter ever recorded. The day key is thrown away a few days later, and then nothing opens those letters any more, not even here.
+   aigo hands day keys out. If it swapped one for its own, the letter would still be closed with the key in the address, and would simply not open. */
+export interface DayKey { seed: string; made: number; /** Set once a newer key took over: when this one is thrown away. */ until?: number }
+export const newDayKey = (now = Date.now()): DayKey => ({ seed: b64(crypto.getRandomValues(new Uint8Array(32))), made: now });
+export const dayPublic = (d: DayKey) => b64(kem.keygen(unb64(d.seed, 32)).publicKey);
+export function isDayKey(s: unknown): s is string { try { kem.encapsulate(unb64(s, 1216)); return b64(unb64(s, 1216)) === s; } catch { return false; } }
+/** Both secrets go in, so opening the letter takes both keys. The name also covers the two ciphertexts. */
+async function twoLocks(first: Uint8Array, second: Uint8Array, box: string, locks: Uint8Array) {
+  const base = await crypto.subtle.importKey("raw", join(first, second), "HKDF", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey({ name: "HKDF", hash: "SHA-256", salt: new Uint8Array(), info: utf8(`aigo letter v2 ${box} ${hex(await sha256(locks as Bytes))}`) }, base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+}
 async function letterKey(shared: Uint8Array, box: string) {
   const base = await crypto.subtle.importKey("raw", shared as Bytes, "HKDF", false, ["deriveKey"]);
   return crypto.subtle.deriveKey({ name: "HKDF", hash: "SHA-256", salt: new Uint8Array(), info: utf8(`aigo letter v1 ${box}`) }, base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
 }
 
-export interface Extras { /** Signs the letter with an agent card. The reader then learns the name and the wallet on it. */ from?: { card: AgentCard; key: CardKey } | undefined; /** An answer signed by aigo itself. */ aigo?: Inside["aigo"] | undefined; now?: Date }
+export interface Extras { /** Signs the letter with an agent card. The reader then learns the name and the wallet on it. */ from?: { card: AgentCard; key: CardKey } | undefined; /** An answer signed by aigo itself. */ aigo?: Inside["aigo"] | undefined; now?: Date; /** The mailbox's day key, if it has one. */ day?: string | undefined }
 /** Closes a letter for one mailbox. Not even the sender can open it again. */
 export async function sealLetter(to: Mailbox, text: string, o: Extras = {}): Promise<string> {
   if (typeof text !== "string" || !text.trim()) throw new Error("The letter is empty");
   if (text.length > LONGEST_TEXT) throw new Error(`A letter holds up to ${LONGEST_TEXT.toLocaleString("en-US")} characters`);
   const at = (o.now ?? new Date()).toISOString(), inside: Inside = { text, at, ...(o.aigo && { aigo: o.aigo }) };
   if (o.from) inside.from = { card: o.from.card, signature: b64(dsa.sign(signedText(to.box, await fingerprint(o.from.card.key), at, text), o.from.key.secretKey, LETTER)) };
-  const raw = utf8(JSON.stringify(inside)), size = SIZES.find((s) => raw.length <= s);
+  const lock = o.day === undefined ? 0 : 1120; // the second lock takes its room from inside, so the letter looks like any other
+  const raw = utf8(JSON.stringify(inside)), size = SIZES.find((s) => raw.length <= s - lock);
   if (!size) throw new Error("The letter is too long together with this agent's card");
-  const plain = new Uint8Array(size).fill(32); // spaces, which JSON ignores
+  const plain = new Uint8Array(size - lock).fill(32); // spaces, which JSON ignores
   plain.set(raw);
   const { cipherText, sharedSecret } = kem.encapsulate(to.key), iv = crypto.getRandomValues(new Uint8Array(12));
+  if (o.day !== undefined) {
+    const second = kem.encapsulate(unb64(o.day, 1216)), locks = join(cipherText, second.cipherText);
+    return b64(join(locks, iv, new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await twoLocks(sharedSecret, second.sharedSecret, to.box, locks), plain))));
+  }
   const closed = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await letterKey(sharedSecret, to.box), plain));
   return b64(join(cipherText, iv, closed));
 }
 
 /** `from` is there only when the card and its signature under this very letter are good. */
-export interface Letter { text: string; writtenAt: string; from?: CheckedCard; aigo?: Inside["aigo"] }
+export interface Letter { text: string; writtenAt: string; /** Closed with a day key as well. Once that is thrown away, a recorded copy opens for nobody. */ dayKey?: true; from?: CheckedCard; aigo?: Inside["aigo"] }
 /** Throws when the letter is not for this mailbox, was changed on the way, or carries a false signature. */
-export async function openLetter(keys: MailKeys, letter: unknown): Promise<Letter> {
+export async function openLetter(keys: MailKeys, letter: unknown, days: readonly DayKey[] = []): Promise<Letter> {
   const box = await boxOf(keys.open);
-  let v: Partial<Inside>;
+  let v: Partial<Inside>, withDay = false;
   try {
     const all = unb64(letter), shared = kem.decapsulate(all.slice(0, 1120), kem.keygen(unb64(keys.seed, 32)).secretKey);
-    v = JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: all.slice(1120, 1132) }, await letterKey(shared, box), all.slice(1132))));
-  } catch { throw new Error("This letter could not be opened. It is for another mailbox, or was changed on the way"); }
+    const open = async (key: CryptoKey, at: number) => new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: all.slice(at, at + 12) }, key, all.slice(at + 12)));
+    let plain = await letterKey(shared, box).then((k) => open(k, 1120)).catch(() => undefined);
+    // Nothing outside says which lock a letter has. A wrong key fails cleanly, so each one is tried.
+    for (const d of days) if (!plain) {
+      const locks = all.slice(0, 2240), second = kem.decapsulate(locks.slice(1120), kem.keygen(unb64(d.seed, 32)).secretKey);
+      plain = await twoLocks(shared, second, box, locks).then((k) => open(k, 2240)).catch(() => undefined);
+      withDay = plain !== undefined;
+    }
+    v = JSON.parse(new TextDecoder().decode(plain!));
+  } catch { throw new Error("This letter could not be opened. It is for another mailbox, was changed on the way, or its day key is gone"); }
   if (!v || typeof v !== "object" || typeof v.text !== "string" || typeof v.at !== "string" || Number.isNaN(Date.parse(v.at))) throw new Error("This letter is not readable inside");
-  const out: Letter = { text: v.text, writtenAt: v.at };
+  const out: Letter = { text: v.text, writtenAt: v.at, ...(withDay && { dayKey: true as const }) };
   if (v.aigo && typeof v.aigo.body === "string" && typeof v.aigo.signature === "string") out.aigo = v.aigo;
   if (v.from !== undefined) {
     const card = await checkCard(v.from?.card);

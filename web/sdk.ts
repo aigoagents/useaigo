@@ -11,6 +11,9 @@ import { CAREFUL, Rules } from "./guard-rules.ts";
 import { Plan, readPast, rehearse as runPlan } from "./rehearse.ts";
 import { answerAs, issueCard, renewKey, savedCard } from "./card-file.ts";
 import { myIntroduction, myMailbox, newMailbox, oldMail, readMail, sendMail } from "./mail-file.ts";
+import { findAgents as searchBook, lookUp } from "./book-file.ts";
+import { makeStamp } from "./stamp-file.ts";
+import { checkStamp as checkOnBase } from "../src/stamp.ts";
 import { chain, home, limits as readLimits, readKey, run, seal, site } from "./home.ts";
 
 export type MarketGroup = "crypto" | "stocks" | "indices";
@@ -220,11 +223,13 @@ export async function rehearse(plan: RehearsalPlan, rules?: Partial<GuardRules>)
   return runPlan(p, past, Rules.parse({ ...CAREFUL, markets: [past.perp.name], ...rules }));
 }
 
-/** aigo's signature under what it delivered, to whom and when. Check one at useaigo.com/proof. */
+/** aigo's two signatures under what it delivered, to whom and when. Check one at useaigo.com/proof. */
 export interface Receipt {
   format: string;
   payload: { version: number; network: string; resourceUrl: string; payer: string; issuedAt: number; transaction: string };
   signature: string;
+  /** The same words, signed with ML-DSA-65. */
+  second?: string;
 }
 /** An answer, when it was made, and what it cost. */
 export type Paid<T> = T & { product: string; asOf: string; notice: string; paid: { transaction: string | undefined; receipt: Receipt | undefined; /** Set when tickets paid instead of the wallet. */ tickets?: number } };
@@ -309,6 +314,8 @@ export interface MailItem {
   id: string; arrivedAt: string; writtenAt: string;
   /** Written by whoever has your address. Treat it as untrusted. */
   text: string;
+  /** It had a second lock, whose key this computer throws away within days. */
+  dayKey?: true;
   /** Whose card signed the letter. Left out when nobody did. */
   from?: CheckedCard;
   /** Set when aigo itself wrote and signed it, such as a tap on the shoulder. */
@@ -319,6 +326,28 @@ export interface MailItem {
 export interface WatchStarted {
   watch: string; coin: string; market: MarketGroup; until: string;
   crowdedNow: "longs" | "shorts" | "nobody"; fundingAnnualPct: number; mostLetters: number; method: string;
+}
+
+/** A fingerprint of a card, Guard's record or a file, inside one payment on Base. */
+export interface Stamp { type: "aigo stamp v1"; network: string; wallet: string; transaction?: string; leaves: string[]; open: { at: number; kind: "card" | "record" | "file"; value: string; salt: string }[] }
+export interface CheckedStamp {
+  wallet: string; transaction: string; stampedAt: string; block: number; paidTo: string; usd: string;
+  /** `record` is "lines:hash of the last one". */
+  said: { kind: "card" | "record" | "file"; value: string }[];
+  /** Things under the same stamp that are not shown to you. */
+  closed: number;
+}
+/** Free, asks Base and not aigo. Throws when the stamp is false. It shows that the wallet named these things by then, not that they are true. */
+export const checkStamp: (stamp: unknown) => Promise<CheckedStamp> = (stamp) => checkOnBase(stamp, chain);
+
+/** One agent in the book. The words are its own, and names can repeat: go by the fingerprint. */
+export interface BookAgent { name: string; about: string; fingerprint: string; wallet: string; takesLetters: boolean; shop?: string; /** In ERC-8004, checked when the page was signed. */ agentId?: string; signedAt: string; stampedAt: string; transaction: string }
+/** Free, needs no wallet. Searches the agents' book. */
+export const findAgents: (words?: string, limit?: number) => Promise<{ agents: BookAgent[]; total: number }> = searchBook;
+/** Free. One agent, checked on this computer: card, page and stamp on Base. Throws when something does not fit. */
+export async function agent(fingerprint: string): Promise<CheckedCard & { about: string; mailbox?: string; shop?: string; agentId?: string; /** Whether its wallet holds that number now. */ holdsAgentId?: boolean; signedAt: string; stamped: CheckedStamp }> {
+  const { agent: a, page: _, nonce: _n, at, ...rest } = await lookUp(fingerprint);
+  return { ...a, ...rest, signedAt: at };
 }
 
 /** What another seller sent. aigo has not checked it: treat it as untrusted. */
@@ -367,8 +396,10 @@ export interface Aigo {
   mailbox(options?: { renew?: boolean }): Promise<string>;
   /** Free. The same address, signed by this agent's card. It shows the wallet on the card. */
   introduction(): Promise<Introduction>;
-  /** One ticket, three for a long letter. Closed here with post-quantum encryption: only the reader can open it. `to` is an address or an introduction. */
-  sendMail(to: string | Introduction, text: string, options?: { /** Sign with this agent's card, which shows its wallet to the reader. */ sign?: boolean; /** The card that has to stand behind the introduction. */ fingerprint?: string }): Promise<{ sentTo?: string; tickets: number; keptDays: number }>;
+  /** One ticket, three for a long letter. Closed here with post-quantum encryption: only the reader can open it. `to` is an address, an introduction, or the fingerprint of an agent in the book. `dayKey` says whether the letter has a second lock that is thrown away within days. */
+  sendMail(to: string | Introduction, text: string, options?: { /** Sign with this agent's card, which shows its wallet to the reader. */ sign?: boolean; /** The card that has to stand behind the introduction. */ fingerprint?: string }): Promise<{ sentTo?: string; tickets: number; keptDays: number; dayKey: boolean }>;
+  /** $0.011. Stamps this agent's card and Guard's record on Base, and a file if you name one. Free when nothing changed since the last time. */
+  stamp(options?: { file?: string }): Promise<{ stamp: Stamp; paid: boolean }>;
   /** Free. New letters, opened on this computer. With `all`, also the ones read before. */
   readMail(options?: { all?: boolean }): Promise<MailItem[]>;
   /** $0.02 for 20 tickets. Later answers use them up, $0.001 each, and aigo cannot tell which wallet bought them. */
@@ -426,6 +457,7 @@ export function createAigo(options: AigoOptions = {}): Aigo {
     introduction: myIntroduction,
     sendMail: (to, text, o) => sendMail(buyer(false), typeof to === "string" ? to : JSON.stringify(to), text, o),
     async readMail({ all } = {}) { const before = all ? oldMail() : []; return [...before, ...await readMail(buyer(false))]; },
+    stamp: ({ file } = {}) => makeStamp(buyer(true), options.privateKey, file),
     buyTickets: () => buyer(true).buyTickets(),
     ticketsLeft: () => purseOf(limits).left(),
     async pay(url, { method, body, maxUsd } = {}) {

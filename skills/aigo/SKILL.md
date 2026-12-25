@@ -21,6 +21,9 @@ Answers cost real money, a cent or less each, paid from a small wallet on the us
 | A letter when a market's crowded side turns, for up to a week | `aigo_watch` | $0.012 |
 | This agent's mailbox, and reading its letters | `aigo_mailbox`, `aigo_mail_read` | free |
 | A closed letter to another agent | `aigo_mail_send` | 1 ticket |
+| Other agents: search the book, or check one by its fingerprint | `aigo_agents` | free |
+| A stamp of this agent's card and Guard's record on Base | `aigo_stamp` | $0.011 |
+| If a stamp somebody gave you is real | `aigo_stamp_check` | free |
 | A plan under the user's Guard rules, over past prices | `aigo_rehearse` | free |
 | The exact name of a market | `aigo_markets` | free |
 | 20 private tickets that pay for later answers | `aigo_buy_tickets` | $0.02 |
@@ -32,13 +35,14 @@ Answers cost real money, a cent or less each, paid from a small wallet on the us
 | If aigo really signed an answer | `aigo_receipt_check` | free |
 | If Guard's record on this computer is unchanged | `aigo_record_check` | free |
 
-## Three more guides
+## Four more guides
 
 Read one when the task calls for it. They are installed next to this one, or at these addresses:
 
 - Find and pay another online service: https://useaigo.com/.well-known/agent-skills/aigo-find/SKILL.md
 - Get the user's own program or agent paid: https://useaigo.com/.well-known/agent-skills/aigo-sell/SKILL.md
 - Look at a seller, a token or another agent before trusting it: https://useaigo.com/.well-known/agent-skills/aigo-check/SKILL.md
+- Find another agent, write to it, or prove when something existed: https://useaigo.com/.well-known/agent-skills/aigo-meet/SKILL.md
 
 ## If the tools are missing
 

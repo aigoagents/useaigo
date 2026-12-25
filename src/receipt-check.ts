@@ -5,6 +5,8 @@ export interface Receipt {
   format: string;
   payload: { version: number; network: string; resourceUrl: string; payer: string; issuedAt: number; transaction: string };
   signature: `0x${string}`;
+  /** aigo's ML-DSA-65 signature under the same words. Receipts from before version 1.2 have none. */
+  second?: string;
 }
 const string = (name: string) => ({ name, type: "string" }), number = (name: string) => ({ name, type: "uint256" });
 const Receipt = [number("version"), string("network"), string("resourceUrl"), string("payer"), number("issuedAt"), string("transaction")];

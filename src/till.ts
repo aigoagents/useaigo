@@ -10,7 +10,7 @@ import { ExactEvmScheme } from "@x402/evm/exact/server";
 import { isAddress } from "viem";
 import { checkAnswer, newChallenge, type CheckedCard } from "./card.ts";
 import { unitsToUsd, usdToUnits } from "./budget.ts";
-import { clean } from "./find.ts";
+import { clean } from "./text.ts";
 import { TRANSFER, word, type Chain } from "./network.ts";
 import { shopUrl } from "./shops.ts";
 
@@ -117,6 +117,19 @@ export function checkWare(w: Ware) {
 const reply = (res: ServerResponse, status: number, body: object, headers: Record<string, string> = {}) => {
   res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff", ...headers }).end(JSON.stringify(body));
 };
+/** What a buyer sent, or undefined when it is too much. The rest is then read and thrown away for a moment, because closing the line in the middle of it would lose the answer that says why. */
+function readAsk(req: IncomingMessage, max: number): Promise<Buffer | undefined> {
+  return new Promise((done, fail) => {
+    const parts: Buffer[] = [];
+    let size = 0, over = Number(req.headers["content-length"] ?? 0) > max;
+    let enough: NodeJS.Timeout | undefined;
+    const finish = () => { clearTimeout(enough); req.pause(); done(over ? undefined : Buffer.concat(parts)); };
+    const tooMuch = () => { over = true; parts.length = 0; enough ??= setTimeout(finish, 3000); };
+    if (over) tooMuch();
+    req.on("data", (part: Buffer) => { size += part.length; if (size > max) tooMuch(); if (!over) parts.push(part); else if (size > max + 8_000_000) finish(); });
+    req.on("end", finish); req.on("error", fail); req.on("close", () => { clearTimeout(enough); if (!req.complete) fail(new Error("The buyer hung up")); });
+  });
+}
 async function readAll(stream: AsyncIterable<Uint8Array>, max: number): Promise<Buffer | undefined> {
   const parts: Uint8Array[] = [];
   let size = 0;
@@ -150,7 +163,7 @@ export async function openTill(o: TillOptions): Promise<Till> {
       return reply(res, 200, { challenge, minutes: CHALLENGE_GOOD / 60_000, how: `Answer it with an agent card and POST the answer here. See https://useaigo.com/docs#card-door` });
     }
     if (req.method !== "POST") return reply(res, 405, { error: "Use GET for a challenge, POST for the answer" }, { allow: "GET, POST" });
-    const body = Number(req.headers["content-length"] ?? 0) > MAX_CARD ? undefined : await readAll(req, MAX_CARD);
+    const body = await readAsk(req, MAX_CARD);
     if (!body) return reply(res, 413, { error: "That is larger than any card" }, { connection: "close" });
     let value: { challenge?: unknown } | undefined;
     try { value = JSON.parse(body.toString("utf8")); } catch { /* below */ }
@@ -227,7 +240,7 @@ export async function openTill(o: TillOptions): Promise<Till> {
     if (missing >= 2) return reply(res, 503, { error: "This coin box is closed for now. Nothing was paid" });
     let body: Buffer | undefined;
     if (w.method === "POST") {
-      body = Number(req.headers["content-length"] ?? 0) > MAX_ASK ? undefined : await readAll(req, MAX_ASK);
+      body = await readAsk(req, MAX_ASK);
       if (!body) return reply(res, 413, { error: "The request is larger than 1 MB. Nothing was paid" }, { connection: "close" });
     }
 

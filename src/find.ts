@@ -2,6 +2,7 @@
 // Everything in a catalog was written by the sellers themselves, so it is cleaned here and never trusted.
 import { refusal, unitsToUsd, usdToUnits, type Quote } from "./budget.ts";
 import type { Chain } from "./network.ts";
+import { clean, publicUrl } from "./text.ts";
 
 export interface Found {
   url: string;
@@ -28,20 +29,6 @@ export const CATALOGS = {
 const EACH = 20; // the most Coinbase gives at once
 const MAX_BYTES = 6_000_000;
 
-export const clean = (text: unknown, max: number) => {
-  const flat = typeof text === "string" ? text.replace(/[\p{C}\s]+/gu, " ").trim() : "";
-  return flat.length > max ? `${flat.slice(0, max - 1).trimEnd()}…` : flat;
-};
-/** Only addresses on the open internet. A catalog could name a machine inside your own network. */
-function publicUrl(text: unknown): URL | undefined {
-  if (typeof text !== "string" || text.length > 600) return;
-  let url: URL;
-  try { url = new URL(text); } catch { return; }
-  if (url.protocol !== "https:" || url.username || url.password || url.port) return;
-  if (!/\.[a-z][a-z0-9-]+$/i.test(url.hostname) || /\.(local|localhost|internal|lan|home|arpa|test|example)$/i.test(url.hostname)) return;
-  url.hash = "";
-  return url;
-}
 const count = (n: unknown) => (typeof n === "number" && Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0);
 /** An example is shown as it is, so only a small one made of plain values may pass. */
 function sample(value: unknown): Record<string, unknown> | undefined {

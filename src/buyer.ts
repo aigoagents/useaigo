@@ -5,10 +5,10 @@ import { ExactEvmScheme } from "@x402/evm/exact/client";
 import { privateKeyToAccount } from "viem/accounts";
 import { follows } from "./keychange.ts";
 import { reserve, unitsToUsd, usdToUnits, type Limits } from "./budget.ts";
-import { products, sealedPath, WATCH } from "./products.ts";
-import { LETTER_LENGTHS, postage, type Waiting } from "./mail.ts";
+import { products, sealedPath, STAMP, WATCH } from "./products.ts";
+import { isDayKey, LETTER_LENGTHS, postage, type Waiting } from "./mail.ts";
 import { Purse } from "./purse.ts";
-import { answerIsSigned, checkKeys, fingerprint, sealFor, type Keys, type SignedKeys } from "./seal.ts";
+import { answerIsSigned, checkKeys, fingerprint, receiptIsSigned, sealFor, type Keys, type SignedKeys } from "./seal.ts";
 import { blindPack, PACK, type Marked, type Ticket } from "./tickets.ts";
 
 const beside = (limits: Pick<Limits, "ledgerFile">, name: string) => path.join(path.dirname(limits.ledgerFile), name);
@@ -27,14 +27,27 @@ const seen = new Map<string, Known>();
 
 /** A fetch that can pay, but only inside the limits. The limits live in code, not in a prompt. */
 export function createBuyer(baseUrl: string, privateKey: `0x${string}` | undefined, limits: Limits, log: (line: string) => void = () => {}, o: BuyerOptions = {}) {
-  const client = new x402Client();
-  if (privateKey) client.register(limits.chain.network, new ExactEvmScheme(privateKeyToAccount(privateKey)))
-    .onBeforePaymentCreation(async ({ selectedRequirements: q }) => {
+  const account = privateKey && privateKeyToAccount(privateKey);
+  /** Every payment goes past the limits here. With `nonce`, the payment carries that number instead of a random one. */
+  const payer = (nonce?: `0x${string}`) => {
+    const client = new x402Client();
+    if (!account) return client;
+    // The library picks the number itself, so it is swapped both in what the wallet signs and in what is sent.
+    const scheme = new ExactEvmScheme(nonce ? { address: account.address, signTypedData: (m) => account.signTypedData({ ...m, message: { ...m.message, nonce } } as Parameters<typeof account.signTypedData>[0]) } : account);
+    const own = scheme.createPaymentPayload.bind(scheme);
+    if (nonce) scheme.createPaymentPayload = async (...args) => {
+      const made = await own(...args), { authorization } = made.payload as { authorization?: { nonce: string } };
+      if (!authorization) throw new Error("This kind of payment cannot carry a stamp");
+      authorization.nonce = nonce;
+      return made;
+    };
+    return client.register(limits.chain.network, scheme).onBeforePaymentCreation(async ({ selectedRequirements: q }) => {
       const refusal = reserve(q, limits);
       if (refusal) return { abort: true, reason: `Payment refused: ${refusal}` };
       log(`Paying ${unitsToUsd(BigInt(q.amount))} ${limits.chain.currency}`);
     });
-  const payingFetch = wrapFetchWithPayment(fetch, client);
+  };
+  const payingFetch = wrapFetchWithPayment(fetch, payer());
   const purse = purseOf(limits), origin = new URL(baseUrl).origin;
   const wire = { redirect: "error" as const };
   const inTime = () => ({ ...wire, signal: AbortSignal.timeout(60_000) });
@@ -56,6 +69,14 @@ export function createBuyer(baseUrl: string, privateKey: `0x${string}` | undefin
   }
   /** Kept beside the spending record. The answer is already paid for, so a full disk must not lose it. */
   const keep = (line: object) => { try { appendFileSync(receiptsFile(limits), `${JSON.stringify(line)}\n`, { mode: 0o600 }); } catch { log("The receipt could not be saved"); } };
+  /** Asks aigo for its post-quantum signature under a receipt it just gave. The answer is worth having without it, so nothing here may fail the purchase. */
+  async function twice(receipt: any, identity: string) {
+    if (receipt?.payload) try {
+      const res = await fetch(new URL("/v1/receipts", origin), { ...asPost(receipt), signal: AbortSignal.timeout(5_000) }), { second } = await res.json() as { second?: string };
+      if (res.ok && second && receiptIsSigned(receipt.payload, second, identity)) return { ...receipt, second };
+    } catch { /* one signature, then */ }
+    return receipt;
+  }
   const wallet = () => { if (!privateKey) throw new Error("This agent has no wallet to pay with"); };
 
   async function keysOf(identity: string, fresh = false): Promise<Known> {
@@ -104,6 +125,7 @@ export function createBuyer(baseUrl: string, privateKey: `0x${string}` | undefin
     }
     if (typeof body !== "string" || !answerIsSigned(body, signature, key)) throw new Error("This answer does not carry aigo's signature. Do not rely on it");
     if (tickets) log(`Paid with ${price} tickets, ${purse.left()} left`);
+    settled.receipt = await twice(settled.receipt, key);
     keep({ ...settled.receipt, answer: { body, signature } });
     return { data: JSON.parse(body), ...settled, ...(tickets && { tickets: price }) };
   }
@@ -122,11 +144,11 @@ export function createBuyer(baseUrl: string, privateKey: `0x${string}` | undefin
   async function buyTickets(): Promise<{ bought: number; left: number; transaction: string | undefined }> {
     if (!o.identity) throw new Error("This server sells no tickets");
     wallet();
-    const { keys } = await keysOf(o.identity);
+    const { keys, identity } = await keysOf(o.identity);
     const pack = blindPack();
     const res = await payingFetch(new URL("/v1/tickets", origin), asPost({ blinded: pack.blinded }));
     const { transaction, receipt } = await settle(res, "/v1/tickets");
-    if (receipt) keep(receipt);
+    if (receipt) keep(await twice(receipt, identity));
     const tickets: Ticket[] = pack.finish(await res.json() as Marked, keys.tickets.publicKey);
     purse.add(tickets);
     return { bought: tickets.length, left: purse.left(), transaction };
@@ -158,9 +180,24 @@ export function createBuyer(baseUrl: string, privateKey: `0x${string}` | undefin
     const tickets = postage(letter), { data } = await atThePost({ send: { box, letter } }, tickets);
     return { tickets, keptDays: data.keptDays };
   }
-  /** Free. `gone` are letters that are safely here and may be forgotten there. */
-  async function openMailbox(secret: string, gone: string[] = []): Promise<{ letters: Waiting[]; more: number; isAigo(body: string, signature: string): boolean }> {
-    const { data, all } = await atThePost({ open: { secret, gone } }, 0);
+  /** Free. The second lock for a letter to this box, if its owner left one. */
+  async function dayKey(box: string): Promise<string | undefined> {
+    const { data } = await atThePost({ lock: { box } }, 0);
+    if (data.day !== null && !isDayKey(data.day)) throw new Error("aigo gave a day key that is not one. Nothing was sent");
+    return data.day ?? undefined;
+  }
+  /** One payment to aigo that carries this number into Base. It has to come from the wallet, tickets leave no mark. */
+  async function stamp(nonce: `0x${string}`): Promise<string> {
+    wallet();
+    const res = await wrapFetchWithPayment(fetch, payer(nonce))(new URL(STAMP.path, origin), asPost({}));
+    const { transaction, receipt } = await settle(res, STAMP.path);
+    if (receipt) keep(o.identity ? await twice(receipt, (await keysOf(o.identity)).identity) : receipt);
+    if (!transaction) throw new Error("aigo did not name the payment");
+    return transaction;
+  }
+  /** Free. `gone` are letters that are safely here and may be forgotten there. `day` is today's key for whoever writes next. */
+  async function openMailbox(secret: string, gone: string[] = [], day?: string): Promise<{ letters: Waiting[]; more: number; isAigo(body: string, signature: string): boolean }> {
+    const { data, all } = await atThePost({ open: { secret, gone, day } }, 0);
     return { letters: data.letters, more: data.more, isAigo: (body, signature) => all.some((k) => answerIsSigned(body, signature, k)) };
   }
   /** Pays for a week of watching. The letters go to the mailbox named here. */
@@ -168,5 +205,5 @@ export function createBuyer(baseUrl: string, privateKey: `0x${string}` | undefin
     if (!o.identity) throw new Error("This server watches nothing");
     return askSealed(o.identity, { ...WATCH, door: WATCH.path }, query);
   }
-  return Object.assign(buy, { sendLetter, openMailbox, watch, buyTickets, ticketsLeft: () => purse.left() });
+  return Object.assign(buy, { sendLetter, openMailbox, dayKey, stamp, watch, buyTickets, ticketsLeft: () => purse.left() });
 }
