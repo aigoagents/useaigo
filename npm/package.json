@@ -60,5 +60,8 @@
     "@x402/fetch": "2.35.0",
     "viem": "2.58.15",
     "zod": "4.6.7"
+  },
+  "scripts": {
+    "prepack": "node ../scripts/build-npm.ts"
   }
 }

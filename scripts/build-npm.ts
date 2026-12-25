@@ -14,7 +14,7 @@ const used = ["@modelcontextprotocol/sdk", "@nktkas/hyperliquid", "@noble/curves
 
 rmSync("npm/dist", { recursive: true, force: true });
 rmSync("npm/skill", { recursive: true, force: true });
-const common = { bundle: true, platform: "node", format: "esm", target: "node24", external: used, define: { AIGO: JSON.stringify(AIGO) }, loader: { ".html": "text", ".md": "text", ".woff2": "binary" } } as const;
+const common = { absWorkingDir: root, bundle: true, platform: "node", format: "esm", target: "node24", external: used, define: { AIGO: JSON.stringify(AIGO) }, loader: { ".html": "text", ".md": "text", ".woff2": "binary" } } as const;
 await Promise.all([
   build({ ...common, entryPoints: ["web/agent.ts"], outfile: "npm/dist/cli.js", banner: { js: "#!/usr/bin/env node" } }),
   build({ ...common, entryPoints: ["web/sdk.ts"], outfile: "npm/dist/index.js" }),
