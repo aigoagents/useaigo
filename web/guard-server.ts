@@ -19,7 +19,7 @@ const same = (a: string, b: string) => { const [x, y] = [Buffer.from(a), Buffer.
  * Serves the owner's page and the agent's door on this computer only.
  * Each side has its own token. The agent's token opens nothing on the owner's side.
  */
-export function guardServer(guard: Guard, tokens: { owner: string; agent: string }, assets: GuardAssets, savedRules: unknown, onRules: (rules: unknown) => void = () => {}): Server {
+export function guardServer(guard: Guard, tokens: { owner: string; agent: string }, assets: GuardAssets, savedRules: unknown, onRules: (rules: unknown) => void = () => {}, stamping?: () => string): Server {
   const owner: Record<string, (b: Record<string, unknown>) => Promise<unknown>> = {
     "/owner/start": async (b) => ({ typedData: await guard.begin(b.owner, b.chainId, b.rules) }),
     "/owner/signature": async (b) => { await guard.finish(b.signature); const s = await guard.status(); if (s.on) onRules(s.rules); return {}; },
@@ -65,7 +65,7 @@ export function guardServer(guard: Guard, tokens: { owner: string; agent: string
       const side = path.startsWith("/owner/") ? "owner" : path.startsWith("/agent/") ? "agent" : undefined;
       if (!side) return answer(404, { error: "Not found" });
       if (!same(given, tokens[side])) return answer(401, { error: "Wrong or missing token" });
-      if (req.method === "GET" && path === "/owner/state") return answer(200, { ...(await guard.status()), savedRules });
+      if (req.method === "GET" && path === "/owner/state") return answer(200, { ...(await guard.status()), savedRules, ...(stamping && { stamping: stamping() }) });
       if (req.method === "GET" && path === "/agent/status") {
         const s = await guard.status();
         return answer(200, s.on ? { ...s, owner: undefined, warning: undefined, results: s.results.slice(0, 10) } : { on: false, why: s.why });

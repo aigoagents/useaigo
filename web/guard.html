@@ -62,7 +62,7 @@ input:not([type=checkbox]){font:1rem Hanken,sans-serif;font-variant-numeric:tabu
       <section class="sheet" id="positions-box" hidden><h2>Open positions</h2><ul id="positions"></ul></section>
       <section class="sheet" id="ties-box" hidden><h2>Before you move money</h2><p class="note">Type the other address to see what a transfer would show. This sends nothing.</p>
         <form id="ties"><label>Other address<input name="address" autocomplete="off" spellcheck="false" maxlength="42" placeholder="0x" required></label><div><button class="btn line">Check it</button></div></form><p id="ties-say" role="status"></p></section>
-      <section class="sheet"><h2 id="results-title">What happened</h2><ul id="results"></ul></section>
+      <section class="sheet"><h2 id="results-title">What happened</h2><ul id="results"></ul><p class="note" id="stamping" hidden></p></section>
     </div>
     <section class="sheet rules"><h2>Your rules</h2>
       <form id="rules">
@@ -133,6 +133,7 @@ function draw() {
   }
   $("#day-box").hidden = $("#waiting-box").hidden = $("#positions-box").hidden = $("#ties-box").hidden = !s.on;
   $("#leak").textContent = (s.on && s.warning) || "";
+  $("#stamping").hidden = !s.stamping; $("#stamping").textContent = s.stamping ?? "";
   if (s.on) {
     $("#day").replaceChildren(...(s.today ? [fact("Lost so far", `${usd(s.today.lossUsd)} of ${usd(s.rules.maxLossPerDayUsd)}`), fact("Trades", `${s.today.trades} of ${s.rules.maxTradesPerDay}`), fact("Open now", `${usd(s.today.openUsd)} of ${usd(s.rules.maxTotalUsd)}`)] : [el("p", "Hyperliquid did not answer. Guard sends nothing until it can read your account.", "bad")]));
     $("#waiting").replaceChildren(...(s.waiting.length ? s.waiting.map((p) => {

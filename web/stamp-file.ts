@@ -98,5 +98,35 @@ export async function recordAgainst(text: string, stamp: unknown): Promise<{ lin
   if ((JSON.parse(line) as { hash?: string }).hash !== hash) throw new Error(`Line ${count} is not the one that was stamped on ${s.stampedAt.slice(0, 10)}. This is another record`);
   return { lines: Number(count), stampedAt: s.stampedAt };
 }
+/** Stamps Guard's record again and again while Guard runs, never more often than the owner said, and only when lines were added. */
+export class RecordStamper {
+  readonly #every: number; readonly #stamp: () => Promise<Stamped>; readonly #record: () => number; readonly #last: () => number | undefined; readonly #say: (text: string) => void; readonly #now: () => number;
+  #tried = -Infinity; #busy = false; #lines: number | undefined; #trouble: string | undefined;
+  /** `lines` counts the record now, `last` says when it was last stamped. */
+  constructor(o: { hours: number; stamp: () => Promise<Stamped>; lines: () => number; last: () => number | undefined; say?: (text: string) => void; now?: () => number }) {
+    if (!Number.isFinite(o.hours) || o.hours < 1 || o.hours > 720) throw new Error("--stamp takes the hours between two stamps, 1 to 720");
+    this.#every = o.hours * 3_600_000; this.#stamp = o.stamp; this.#record = o.lines; this.#last = o.last; this.#say = o.say ?? (() => {}); this.#now = o.now ?? Date.now;
+  }
+  /** For the owner's page. */
+  get text(): string {
+    const last = this.#last(), every = this.#every / 3_600_000;
+    return `Guard stamps your record on ${chain.name} every ${every === 1 ? "hour" : `${every} hours`} while it is open, when there is something new. ${this.#trouble ? `The last try did not work: ${this.#trouble}` : last ? `Last stamp: ${new Date(last).toISOString().slice(0, 16).replace("T", " ")} UTC` : "No stamp yet"}.`;
+  }
+  /** Call it often. It pays at most once per stretch, and after a refusal it waits an hour. */
+  async look(): Promise<void> {
+    const now = this.#now(), last = this.#last(), lines = this.#record();
+    if (this.#busy || !lines || lines === this.#lines || (last !== undefined && now - last < this.#every) || now - this.#tried < Math.min(3_600_000, this.#every)) return;
+    this.#busy = true; this.#tried = now;
+    try {
+      const { paid, stamp } = await this.#stamp();
+      this.#lines = lines; this.#trouble = undefined;
+      if (paid) this.#say(`Your record was stamped on ${chain.name}: ${chain.explorer}/tx/${stamp.transaction}`);
+    } catch (e) { this.#trouble = (e as Error).message; this.#say(`Your record was not stamped. ${this.#trouble}`); }
+    finally { this.#busy = false; }
+  }
+}
+/** When this computer's record was last stamped, by this computer's clock. */
+export const recordStampedAt = (): number | undefined => all().filter((k) => k.stamp.transaction && k.stamp.open.some((o) => o.kind === "record")).at(-1)?.made;
+export const recordLines = (): number => (read(recordFile) ?? "").split("\n").filter((l) => l.trim()).length;
 /** The newest stamp of this computer's own record. */
 export const recordStamp = (): Stamp | undefined => myStamps().find((s) => s.open.some((o) => o.kind === "record"));

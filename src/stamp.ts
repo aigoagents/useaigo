@@ -81,29 +81,55 @@ async function base<T>(rpcs: readonly string[], method: string, params: unknown[
 }
 export const nodesOf = (chain: Chain) => [...new Set([chain.rpc, chain.logsRpc, ...chain.pastRpcs])];
 
-/** Looks the payment up on Base itself. aigo is not asked. */
-export async function checkStamp(value: unknown, chain: Chain, o: Ask = {}): Promise<CheckedStamp> {
-  const { stamp, nonce } = await readStamp(value, chain), get = o.fetch ?? fetch, rpcs = o.rpcs ?? nodesOf(chain);
-  const r = await base<{ status: string; blockNumber: string; logs: Log[] }>(rpcs, "eth_getTransactionReceipt", [stamp.transaction], get);
-  if (!r) throw new Error(`${chain.name} does not know the payment in this stamp`);
+/** One payment that carried a number of our own choice, as the chain wrote it down. */
+export interface Carried { at: string; block: number; paidTo: string; units: bigint }
+/** Looks a payment up on Base itself. aigo is not asked. `what` names the paper it belongs to. */
+export async function carriedPayment(p: { transaction: string; wallet: string; nonce: string }, chain: Chain, what: string, o: Ask = {}): Promise<Carried> {
+  const get = o.fetch ?? fetch, rpcs = o.rpcs ?? nodesOf(chain);
+  const r = await base<{ status: string; blockNumber: string; logs: Log[] }>(rpcs, "eth_getTransactionReceipt", [p.transaction], get);
+  if (!r) throw new Error(`${chain.name} does not know the payment in this ${what}`);
   const mine = (l: Log) => l.address.toLowerCase() === chain.usdc.toLowerCase();
-  const at = r.status === "0x1" ? r.logs.findIndex((l) => mine(l) && l.topics[0] === USED && l.topics[1]?.toLowerCase() === word(stamp.wallet) && l.topics[2]?.toLowerCase() === nonce) : -1;
-  if (at < 0) throw new Error("The payment in this stamp does not carry its number. The stamp is false or was changed");
+  const at = r.status === "0x1" ? r.logs.findIndex((l) => mine(l) && l.topics[0] === USED && l.topics[1]?.toLowerCase() === word(p.wallet) && l.topics[2]?.toLowerCase() === p.nonce) : -1;
+  if (at < 0) throw new Error(`The payment in this ${what} does not carry its number. The ${what} is false or was changed`);
   // One transaction can hold many payments. USDC writes the transfer right after the number it belongs to.
   const paid = r.logs.slice(at + 1).find((l) => mine(l) && l.topics[0] === TRANSFER);
-  if (!paid || paid.topics[1]?.toLowerCase() !== word(stamp.wallet)) throw new Error("The payment in this stamp moved no money from its wallet");
+  if (!paid || paid.topics[1]?.toLowerCase() !== word(p.wallet)) throw new Error(`The payment in this ${what} moved no money from its wallet`);
   const block = await base<{ timestamp: string }>(rpcs, "eth_getBlockByNumber", [r.blockNumber, false], get);
   if (!block) throw new Error("Base did not answer. Try again in a minute");
+  return { at: new Date(Number(block.timestamp) * 1000).toISOString(), block: Number(r.blockNumber), paidTo: `0x${paid.topics[2]!.slice(26)}`, units: BigInt(paid.data) };
+}
+export async function checkStamp(value: unknown, chain: Chain, o: Ask = {}): Promise<CheckedStamp> {
+  const { stamp, nonce } = await readStamp(value, chain), p = await carriedPayment({ transaction: stamp.transaction, wallet: stamp.wallet, nonce }, chain, "stamp", o);
   return {
-    wallet: stamp.wallet, transaction: stamp.transaction, stampedAt: new Date(Number(block.timestamp) * 1000).toISOString(), block: Number(r.blockNumber),
-    paidTo: `0x${paid.topics[2]!.slice(26)}`, usd: String(Number(BigInt(paid.data)) / 1e6), said: stamp.open.map(({ kind, value: v }) => ({ kind, value: v })), closed: stamp.leaves.length - stamp.open.length,
+    wallet: stamp.wallet, transaction: stamp.transaction, stampedAt: p.at, block: p.block, paidTo: p.paidTo, usd: String(Number(p.units) / 1e6),
+    said: stamp.open.map(({ kind, value: v }) => ({ kind, value: v })), closed: stamp.leaves.length - stamp.open.length,
   };
 }
-/** Finds the payment again by its number, for when the connection broke before its transaction was known. Reaches back about a day. */
-export async function findStamp(stamp: Stamp, chain: Chain, madeAt: number, o: Ask = {}): Promise<string | undefined> {
+/** Whether USDC has seen this number from this wallet. It takes each one once, so a used number can never pay again. */
+export async function numberUsed(wallet: string, nonce: string, chain: Chain, o: Ask = {}): Promise<boolean> {
+  const answer = await base<string>(o.rpcs ?? nodesOf(chain), "eth_call", [{ to: chain.usdc, data: `0xe94a0102${word(wallet).slice(2)}${nonce.slice(2)}` }, "latest"], o.fetch ?? fetch);
+  if (!answer || !/^0x[0-9a-f]+$/i.test(answer)) throw new Error("Base did not answer. Try again in a minute");
+  return BigInt(answer) === 1n;
+}
+/** Finds the payment again by its number, for when the connection broke before its transaction was known. */
+export const findStamp = async (stamp: Stamp, chain: Chain, madeAt: number, o: Ask = {}) => findNumber(stamp.wallet, await nonceOf(stamp.leaves), chain, madeAt, o);
+export async function findNumber(wallet: string, nonce: string, chain: Chain, since: number, o: Ask = {}): Promise<string | undefined> {
   const get = o.fetch ?? fetch, rpcs = o.rpcs ?? [chain.logsRpc], top = await base<string>(rpcs, "eth_blockNumber", [], get);
   if (!top) throw new Error("Base did not answer. Try again in a minute");
-  const from = Math.max(0, Number(top) - Math.min(45_000, Math.ceil((Date.now() - madeAt) / 2000) + 150));
-  const logs = await base<Log[]>(rpcs, "eth_getLogs", [{ address: chain.usdc, fromBlock: `0x${from.toString(16)}`, toBlock: top, topics: [USED, word(stamp.wallet), await nonceOf(stamp.leaves)] }], get);
-  return logs?.[0]?.transactionHash;
+  const last = Number(top), hex = (n: number) => `0x${n.toString(16)}`;
+  const clock = async (block: number) => {
+    const b = await base<{ timestamp: string }>(rpcs, "eth_getBlockByNumber", [hex(block), false], get);
+    if (!b) throw new Error("Base did not answer. Try again in a minute");
+    return Number(b.timestamp) * 1000;
+  };
+  // Base has changed how fast it makes blocks before, so the pace is measured. The search starts a little before the payment was made.
+  const SPAN = 45_000, step = Math.min(SPAN, last), now = await clock(last), pace = Math.max(1, (now - await clock(last - step)) / Math.max(1, step));
+  let from = Math.max(0, last - Math.ceil((Math.max(0, now - since) + 120_000) / pace));
+  for (let back = last - from, i = 0; from > 0 && i < 6 && await clock(from) > since; i++) from = Math.max(0, last - (back = Math.ceil(back * 1.5)));
+  // The payment follows within minutes, so the first part almost always has it.
+  for (let i = 0; from <= last && i < 24; from += SPAN, i++) {
+    const logs = await base<Log[]>(rpcs, "eth_getLogs", [{ address: chain.usdc, fromBlock: hex(from), toBlock: hex(Math.min(last, from + SPAN - 1)), topics: [USED, word(wallet), nonce] }], get);
+    if (logs?.[0]) return logs[0].transactionHash;
+  }
+  return undefined;
 }

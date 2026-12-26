@@ -138,3 +138,20 @@ test("the second signature on a receipt covers every word, and is not an answer'
   assert.ok(!receiptIsSigned(p, signAnswer(JSON.stringify(Object.values(p)), id.secretKey), key));
   assert.equal(unb64(sig).length, 3309);
 });
+
+test("a lost payment is found at any pace of blocks, also days later", async () => {
+  const { findNumber } = await import("../src/stamp.ts"), { CHAINS } = await import("../src/network.ts");
+  const NOW = 1_800_000_000, TOP = 60_000_000, nonce = `0x${"ab".repeat(32)}`, wallet = `0x${"1".repeat(40)}`;
+  for (const pace of [0.2, 2]) for (const ago of [60, 86_400, 5 * 86_400]) {
+    const block = TOP - Math.round(ago / pace); let widest = 0;
+    const node = (async (_: string, o: RequestInit) => {
+      const { method, params } = JSON.parse(String(o.body)) as { method: string; params: any[] };
+      if (method === "eth_blockNumber") return Response.json({ result: `0x${TOP.toString(16)}` });
+      if (method === "eth_getBlockByNumber") return Response.json({ result: { timestamp: `0x${Math.floor(NOW - (TOP - Number(params[0])) * pace).toString(16)}` } });
+      const [from, to] = [Number(params[0].fromBlock), Number(params[0].toBlock)]; widest = Math.max(widest, to - from);
+      return Response.json({ result: block >= from && block <= to ? [{ transactionHash: "0xfound" }] : [] });
+    }) as typeof fetch;
+    assert.equal(await findNumber(wallet, nonce, CHAINS.base, (NOW - ago - 10) * 1000, { fetch: node }), "0xfound", `${pace} s, ${ago} s ago`);
+    assert.ok(widest < 50_000);
+  }
+});

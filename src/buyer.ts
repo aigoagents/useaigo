@@ -1,8 +1,8 @@
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { decodePaymentResponseHeader, wrapFetchWithPayment, x402Client } from "@x402/fetch";
-import { ExactEvmScheme } from "@x402/evm/exact/client";
 import { privateKeyToAccount } from "viem/accounts";
+import { schemeWith } from "./carry.ts";
 import { follows } from "./keychange.ts";
 import { reserve, unitsToUsd, usdToUnits, type Limits } from "./budget.ts";
 import { products, sealedPath, STAMP, WATCH } from "./products.ts";
@@ -32,16 +32,7 @@ export function createBuyer(baseUrl: string, privateKey: `0x${string}` | undefin
   const payer = (nonce?: `0x${string}`) => {
     const client = new x402Client();
     if (!account) return client;
-    // The library picks the number itself, so it is swapped both in what the wallet signs and in what is sent.
-    const scheme = new ExactEvmScheme(nonce ? { address: account.address, signTypedData: (m) => account.signTypedData({ ...m, message: { ...m.message, nonce } } as Parameters<typeof account.signTypedData>[0]) } : account);
-    const own = scheme.createPaymentPayload.bind(scheme);
-    if (nonce) scheme.createPaymentPayload = async (...args) => {
-      const made = await own(...args), { authorization } = made.payload as { authorization?: { nonce: string } };
-      if (!authorization) throw new Error("This kind of payment cannot carry a stamp");
-      authorization.nonce = nonce;
-      return made;
-    };
-    return client.register(limits.chain.network, scheme).onBeforePaymentCreation(async ({ selectedRequirements: q }) => {
+    return client.register(limits.chain.network, schemeWith(account, nonce)).onBeforePaymentCreation(async ({ selectedRequirements: q }) => {
       const refusal = reserve(q, limits);
       if (refusal) return { abort: true, reason: `Payment refused: ${refusal}` };
       log(`Paying ${unitsToUsd(BigInt(q.amount))} ${limits.chain.currency}`);
@@ -180,11 +171,11 @@ export function createBuyer(baseUrl: string, privateKey: `0x${string}` | undefin
     const tickets = postage(letter), { data } = await atThePost({ send: { box, letter } }, tickets);
     return { tickets, keptDays: data.keptDays };
   }
-  /** Free. The second lock for a letter to this box, if its owner left one. */
-  async function dayKey(box: string): Promise<string | undefined> {
-    const { data } = await atThePost({ lock: { box } }, 0);
-    if (data.day !== null && !isDayKey(data.day)) throw new Error("aigo gave a day key that is not one. Nothing was sent");
-    return data.day ?? undefined;
+  /** Free. The second lock for a letter to this box, if its owner left one: a key for this letter alone, or else the key of the day. */
+  async function locks(box: string): Promise<{ day: string | undefined; once: string | undefined }> {
+    const { data } = await atThePost({ lock: { box } }, 0), { day = null, once = null } = data as { day?: unknown; once?: unknown };
+    for (const k of [day, once]) if (k !== null && !isDayKey(k)) throw new Error("aigo gave a key that is not one. Nothing was sent");
+    return { day: day as string ?? undefined, once: once as string ?? undefined };
   }
   /** One payment to aigo that carries this number into Base. It has to come from the wallet, tickets leave no mark. */
   async function stamp(nonce: `0x${string}`): Promise<string> {
@@ -195,15 +186,15 @@ export function createBuyer(baseUrl: string, privateKey: `0x${string}` | undefin
     if (!transaction) throw new Error("aigo did not name the payment");
     return transaction;
   }
-  /** Free. `gone` are letters that are safely here and may be forgotten there. `day` is today's key for whoever writes next. */
-  async function openMailbox(secret: string, gone: string[] = [], day?: string): Promise<{ letters: Waiting[]; more: number; isAigo(body: string, signature: string): boolean }> {
-    const { data, all } = await atThePost({ open: { secret, gone, day } }, 0);
-    return { letters: data.letters, more: data.more, isAigo: (body, signature) => all.some((k) => answerIsSigned(body, signature, k)) };
+  /** Free. `gone` are letters that are safely here and may be forgotten there. `day` is today's key for whoever writes next, `once` are keys for one letter each. `onceLeft` names the ones that nobody took yet. */
+  async function openMailbox(secret: string, gone: string[] = [], day?: string, once?: string[]): Promise<{ letters: Waiting[]; more: number; onceLeft: string[] | undefined; isAigo(body: string, signature: string): boolean }> {
+    const { data, all } = await atThePost({ open: { secret, gone, day, once } }, 0);
+    return { letters: data.letters, more: data.more, onceLeft: data.onceLeft, isAigo: (body, signature) => all.some((k) => answerIsSigned(body, signature, k)) };
   }
   /** Pays for a week of watching. The letters go to the mailbox named here. */
   async function watch(query: { coin: string; mailbox: string; days?: number | undefined }): Promise<Bought> {
     if (!o.identity) throw new Error("This server watches nothing");
     return askSealed(o.identity, { ...WATCH, door: WATCH.path }, query);
   }
-  return Object.assign(buy, { sendLetter, openMailbox, dayKey, stamp, watch, buyTickets, ticketsLeft: () => purse.left() });
+  return Object.assign(buy, { sendLetter, openMailbox, locks, stamp, watch, buyTickets, ticketsLeft: () => purse.left() });
 }

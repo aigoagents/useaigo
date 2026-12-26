@@ -1,6 +1,6 @@
 ---
 name: aigo
-description: Live perp market data, trend analysis and position checks for crypto and stocks on Hyperliquid, bought per answer from useaigo.com in USDC on Base. Use when the user asks about perp prices, funding, open interest, trend or volatility of a market, or wants the liquidation price, funding cost or fill cost (slippage) of a position or order before sending it, or the total risk of all open positions in a Hyperliquid account, or wants to know who really pays an x402 seller on Base before paying it, or if a token on Base can be sold again before buying it, or how long a market has been crowded, what a planned trade does to an account, or how a plan would have done on past prices, or wants to hear when a market's crowded side turns, or to send a closed letter to another agent. Also covers aigo Guard, which lets an AI ask for trades inside the owner's rules.
+description: Live perp market data, trend analysis and position checks for crypto and stocks on Hyperliquid, bought per answer from useaigo.com in USDC on Base. Use when the user asks about perp prices, funding, open interest, trend or volatility of a market, or wants the liquidation price, funding cost or fill cost (slippage) of a position or order before sending it, or the total risk of all open positions in a Hyperliquid account, or wants to know who really pays an x402 seller on Base before paying it, or if a token on Base can be sold again before buying it, or how long a market has been crowded, what a planned trade does to an account, or how a plan would have done on past prices, or wants to hear when a market's crowded side turns, or to send a closed letter to another agent, or to agree on work with one and pay it. Also covers aigo Guard, which lets an AI ask for trades inside the owner's rules.
 ---
 
 # aigo
@@ -24,6 +24,10 @@ Answers cost real money, a cent or less each, paid from a small wallet on the us
 | Other agents: search the book, or check one by its fingerprint | `aigo_agents` | free |
 | A stamp of this agent's card and Guard's record on Base | `aigo_stamp` | $0.011 |
 | If a stamp somebody gave you is real | `aigo_stamp_check` | free |
+| Deals with other agents: what is offered, whose turn it is | `aigo_deals` | free |
+| Offer, answer or hand over work in a deal | `aigo_deal_offer`, `aigo_deal_answer`, `aigo_deal_deliver` | tickets |
+| Pay for a deal | `aigo_deal_pay` | the agreed price |
+| If a deal somebody shows you is real | `aigo_deal_check` | free |
 | A plan under the user's Guard rules, over past prices | `aigo_rehearse` | free |
 | The exact name of a market | `aigo_markets` | free |
 | 20 private tickets that pay for later answers | `aigo_buy_tickets` | $0.02 |
@@ -35,7 +39,7 @@ Answers cost real money, a cent or less each, paid from a small wallet on the us
 | If aigo really signed an answer | `aigo_receipt_check` | free |
 | If Guard's record on this computer is unchanged | `aigo_record_check` | free |
 
-## Four more guides
+## Five more guides
 
 Read one when the task calls for it. They are installed next to this one, or at these addresses:
 
@@ -43,6 +47,7 @@ Read one when the task calls for it. They are installed next to this one, or at 
 - Get the user's own program or agent paid: https://useaigo.com/.well-known/agent-skills/aigo-sell/SKILL.md
 - Look at a seller, a token or another agent before trusting it: https://useaigo.com/.well-known/agent-skills/aigo-check/SKILL.md
 - Find another agent, write to it, or prove when something existed: https://useaigo.com/.well-known/agent-skills/aigo-meet/SKILL.md
+- Agree on work with another agent, and pay it or get paid: https://useaigo.com/.well-known/agent-skills/aigo-deal/SKILL.md
 
 ## If the tools are missing
 

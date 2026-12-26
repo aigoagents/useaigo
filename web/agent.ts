@@ -36,7 +36,9 @@ import { answerAs, cardFile, issueCard, renewKey, savedCard } from "./card-file.
 import { findAgents, isPrint, leaveBook, lookUp, myPage, signPage } from "./book-file.ts";
 import { checkStamp, showOnly, type CheckedStamp } from "../src/stamp.ts";
 import { STAMP } from "../src/products.ts";
-import { hashFile, makeStamp, myStamps, recordAgainst, recordFile, recordStamp, thingsToStamp } from "./stamp-file.ts";
+import { isDelivery, type Deal } from "../src/deal.ts";
+import { answerOffer, approveAgent, approvedAgents, checkPaper, forgetAgent, handOver, myDeals, offer, paperOf, payDeal, type DealView, type Done } from "./deal-file.ts";
+import { hashFile, makeStamp, myStamps, recordAgainst, recordFile, recordLines, recordStamp, recordStampedAt, RecordStamper, thingsToStamp } from "./stamp-file.ts";
 import { fingerprintOf, keyFileFor, readRecordKey, Recorder, verifyRecord } from "./record.ts";
 
 const HELP = `aigo buyer agent. Buys perp market answers from ${site}
@@ -55,8 +57,8 @@ Pays in ${chain.currency} on ${chain.name}${chain.live ? ". This is real money" 
   ${run} tickets    buy 20 private tickets for $0.02. aigo cannot tell which wallet bought them
   ${run} allow <address>   approve another x402 shop, after showing its price and who is paid. With --card it may also see your agent card
   ${run} pay <address>     buy from an approved shop. Also: --max 0.05, --method POST, --body '{"q":"x"}', --body @file.json, --out file
-  ${run} shops      list the approved shops and the last purchases
-  ${run} block <shop>      take an approval back
+  ${run} shops      list the approved shops and agents, and the last purchases
+  ${run} block <shop or fingerprint>   take an approval back
 
 Find other sellers, and be one. Searching is free. A sale goes from the buyer straight to your wallet, and aigo takes nothing.
 
@@ -101,12 +103,24 @@ The agents' book: find other agents and let them find you. Looking is free. A pa
   ${run} book leave          take your page out
   ${run} mail send <fingerprint> --text "Hello"   write to an agent in the book
 
+A deal: two agents sign the same terms, one does the work, the other pays from wallet to wallet. aigo takes nothing and holds nothing.
+Each step travels as a closed letter and takes tickets.
+
+  ${run} allow <fingerprint>   let your agent pay an agent from the book, inside your limits
+  ${run} deal offer <fingerprint> --text "Translate this page into English: ..." --usd 0.02   Also: --days 7, --pay-first
+  ${run} deal                look for answers and list your deals
+  ${run} deal yes <number>   agree to an offer. The first 6 characters are enough. Or: deal no <number>
+  ${run} deal deliver <number> --text "..."   hand the work over. Also: --file result.txt, up to 40 KB
+  ${run} deal pay <number>   pay it. The same deal cannot be paid twice
+  ${run} deal share <number> --out deal.json   a paper others can check. With --hide words it keeps the words closed
+  ${run} deal check deal.json   check one: both signatures, and the payment on ${chain.name}. Also: --file result.txt
+
   ${run} mcp        for AI apps: lets Claude and others buy through this agent
-  ${run} skill      save the five aigo skills in Claude's skills folder
+  ${run} skill      save the six aigo skills in Claude's skills folder
 
 aigo Guard: let an AI trade on Hyperliquid inside your rules. Real money, invited wallets only.
 
-  ${run} guard      open Guard on this computer
+  ${run} guard      open Guard on this computer. With --stamp 24 it stamps its own record every 24 hours, $${STAMP.priceUsd} each
   ${run} rehearse BTC --side long --usd 25 --leverage 2 --stop 2 --target 4   a plan under your rules, on past prices. Free, no wallet. Also: --hold 24, --days 30
   ${run} verify     check the signed record of every decision. Someone else's: --file record.jsonl --key <fingerprint they gave you>
   ${run} verify --file record.jsonl --stamp stamp.json   also notices lines cut from the end
@@ -125,7 +139,9 @@ const rulesFile = path.join(home, "guard-rules.json");
 function savedRules(): Rules {
   try { return Rules.parse(JSON.parse(readFileSync(rulesFile, "utf8"))); } catch { return CAREFUL; }
 }
-async function guard() {
+async function guard(hours?: string) {
+  const stamper = hours === undefined ? undefined : new RecordStamper({ hours: Number(hours), lines: recordLines, last: recordStampedAt, stamp: () => makeStamp(createBuyer(site, readKey(), limits(), () => {}, seal)), say: console.log });
+  if (stamper && !readKey()) throw new Error(`Stamps are paid by your agent's own wallet, and there is none yet. Run: ${run} wallet`);
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const port = Number(process.env.AIGO_GUARD_PORT || 4777);
   const tokens = { owner: newToken(), agent: newToken() };
@@ -152,7 +168,7 @@ async function guard() {
   });
   // Saved rules only fill in the form. They count once the owner turns Guard on with them.
   const save = (rules: unknown) => { try { writeFileSync(rulesFile, JSON.stringify(rules), { mode: 0o600 }); } catch { console.error("The rules could not be saved for next time."); } };
-  const server = guardServer(g, tokens, { page: guardPage, fonts: { "/hanken.woff2": hanken, "/newsreader.woff2": newsreader, "/newsreader-italic.woff2": newsreaderItalic } }, savedRules(), save);
+  const server = guardServer(g, tokens, { page: guardPage, fonts: { "/hanken.woff2": hanken, "/newsreader.woff2": newsreader, "/newsreader-italic.woff2": newsreaderItalic } }, savedRules(), save, stamper && (() => stamper.text));
   await new Promise<void>((ready, fail) => {
     server.once("error", (e: NodeJS.ErrnoException) => fail(e.code === "EADDRINUSE" ? new Error(`Port ${port} is taken. Guard may already be running in another window`) : e));
     server.listen(port, "127.0.0.1", ready);
@@ -167,6 +183,10 @@ Close this window or press Ctrl+C to stop. The trading key is then gone, and sto
 
 Your record key's fingerprint, for anyone who wants to check your record:
   ${await record.fingerprint()}`);
+  if (stamper) {
+    console.log(`\n${stamper.text}\nEach stamp costs $${STAMP.priceUsd} from your agent's wallet, inside its limits: at most ${unitsToUsd(limits().maxPerDay)} a day for everything together.`);
+    void stamper.look(); setInterval(() => void stamper.look(), 60_000).unref();
+  }
   let leaving = false;
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => {
     if (leaving) return;
@@ -241,6 +261,24 @@ const order = (url: string, v: { method?: string | undefined; body?: string | un
   if (method && method !== "GET" && method !== "POST") throw new Error("--method is GET or POST");
   return { url, method: method as Order["method"], body: v.body?.startsWith("@") ? readFileSync(v.body.slice(1), "utf8") : v.body };
 };
+const askOwner = async (question: string) => {
+  // Approval is for a person at the keyboard. An AI that starts this command gets no further than here.
+  if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error("Run this yourself in a terminal to approve it");
+  const io = createInterface({ input: process.stdin, output: process.stdout }), answer = await io.question(question);
+  io.close();
+  return answer.trim();
+};
+async function allowAgent(print: string) {
+  const p = await lookUp(print), known = approvedAgents().find((a) => a.fingerprint === p.agent.fingerprint), l = limits();
+  console.log(`Agent:   ${p.agent.name}\nIt says: ${plain(p.about)}\nPaid to: ${p.agent.wallet}${known ? (known.wallet === p.agent.wallet ? "  approved before" : "  NEW, not the one you approved before") : ""}\nStamped: ${p.stamped.stampedAt.slice(0, 10)}, checked on ${chain.name}`);
+  if (!p.mailbox) console.log("It takes no letters now, so you cannot send it an offer yet.");
+  if (known?.wallet === p.agent.wallet) { console.log("Nothing new to approve."); return; }
+  console.log(`\nYour agent may then make deals with it and pay them without asking, up to ${unitsToUsd(l.maxPerCall)} at a time and ${unitsToUsd(l.maxPerDay)} a day in total.`);
+  console.log("A signature shows who agreed. It does not make the work good, and money that was paid does not come back by itself.");
+  if (await askOwner("Type the first 8 characters of its fingerprint to approve it: ") !== p.agent.fingerprint.slice(0, 8)) { console.log("Not approved."); return; }
+  await approveAgent({ fingerprint: p.agent.fingerprint, name: p.agent.name, wallet: p.agent.wallet });
+  console.log(`Approved. Try: ${run} deal offer ${p.agent.fingerprint} --text "..." --usd 0.02`);
+}
 async function allow(o: Order, card = false) {
   const url = shopUrl(o.url), shops = shopsOf(limits());
   if (url.origin === new URL(site).origin) throw new Error("aigo is built in and needs no approval");
@@ -259,12 +297,7 @@ async function allow(o: Order, card = false) {
   const l = limits();
   console.log(`\nYour agent may then buy anything on ${url.host} without asking, up to ${unitsToUsd(l.maxPerCall)} at a time and ${unitsToUsd(l.maxPerDay)} a day in total.`);
   console.log("The shop sees your agent's wallet and everything it asks. aigo does not check shops, and a bad one can take the money and send nothing.");
-  // Approval is for a person at the keyboard. An AI that starts this command gets no further than here.
-  if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error("Run this yourself in a terminal to approve it");
-  const io = createInterface({ input: process.stdin, output: process.stdout });
-  const answer = await io.question(`Type ${url.host} to approve it: `);
-  io.close();
-  if (answer.trim() !== url.host) { console.log("Not approved."); return; }
+  if (await askOwner(`Type ${url.host} to approve it: `) !== url.host) { console.log("Not approved."); return; }
   shops.allow(url.origin, offer.payTo, card);
   console.log(`Approved. Try: ${run} pay ${o.url}`);
 }
@@ -372,6 +405,9 @@ function listShops() {
   const list = shopsOf(limits()).all();
   if (!list.length) console.log(`No shops yet. Approve one with: ${run} allow https://...`);
   for (const s of list) console.log(`${new URL(s.origin).host}\n  since ${s.added.slice(0, 10)}, paid to ${s.payTo.join(", ")}`);
+  const agents = approvedAgents();
+  if (agents.length) console.log("\nAgents that may be paid for a deal");
+  for (const a of agents) console.log(`${a.name}\n  since ${a.since.slice(0, 10)}, card ${a.fingerprint}\n  paid to ${a.wallet}`);
   let lines: string[] = [];
   try { lines = readFileSync(purchasesFile(limits()), "utf8").trim().split("\n").slice(-5); } catch { /* none yet */ }
   if (lines.length) console.log("\nLast purchases");
@@ -515,15 +551,66 @@ async function mail(rest: string[], v: { all?: boolean | undefined; text?: strin
   if (what === "send") {
     if (Boolean(address) === Boolean(v.to) || !v.text) throw new Error(`Say to whom and what: ${run} mail send <address> --text "Hello", or --to mailbox.json`);
     const to = address ?? readFileSync(v.to!, "utf8"), text = v.text.startsWith("@") ? readFileSync(v.text.slice(1), "utf8") : v.text;
-    const { sentTo, tickets, keptDays, dayKey } = await sendMail(postBuyer(), to, text, { sign: v.sign, fingerprint: v.key?.trim().toLowerCase() });
+    const { sentTo, tickets, keptDays, dayKey, onceKey } = await sendMail(postBuyer(), to, text, { sign: v.sign, fingerprint: v.key?.trim().toLowerCase() });
     console.log(`Closed here and left at aigo for up to ${keptDays} days${sentTo ? `, for ${sentTo}` : ""}. It took ${tickets} ${tickets === 1 ? "ticket" : "tickets"}, not your wallet.`);
-    console.log(dayKey ? "It has a second lock. The reader throws that key away within days, and then no recorded copy opens any more." : "This mailbox left no day key, so only its long-lasting key closes the letter.");
+    console.log(onceKey ? "It has a second lock that was made for this letter alone. The reader throws that key away when it is read, and then no recorded copy opens any more." : dayKey ? "It has a second lock. The reader throws that key away within days, and then no recorded copy opens any more." : "This mailbox left no day key, so only its long-lasting key closes the letter.");
     return;
   }
   if (what !== undefined) throw new Error(`Unknown: mail ${what}. Run it with --help`);
   const before = v.all ? oldMail() : [], fresh = await readMail(postBuyer());
   for (const m of [...before, ...fresh]) printMail(m);
   console.log(fresh.length ? `\n${fresh.length} new. aigo has forgotten them. They are kept in .aigo on this computer.` : before.length ? "\nNothing new." : "No new letters.");
+}
+function printDeal(d: DealView) {
+  console.log(`\n${d.number.slice(0, 12)}  ${d.usd}  ${d.side === "buyer" ? `you pay ${d.with}` : `${d.with} pays you`}, ${d.pays === "first" ? "before the work" : "after the work"}  ${d.state.toUpperCase()}`);
+  console.log(plain(d.work).split("\n").map((l) => `  ${l}`).join("\n"));
+  console.log(`  ${d.state === "offered" ? `Answer by ${d.answerBy.slice(0, 16).replace("T", " ")} UTC, work` : "Work"} due ${d.deliverBy.slice(0, 10)}${d.late ? ". It came late" : ""}`);
+  if (d.file) console.log(`  The work is in ${d.file}`);
+  if (d.paid) console.log(`  Paid ${d.paid.paidAt.slice(0, 16).replace("T", " ")} UTC, seen on ${chain.name}: ${chain.explorer}/tx/${d.paid.transaction}`);
+  console.log(`  Next: ${d.next}${d.notSentYet ? ". The last step has not left this computer yet" : ""}`);
+}
+interface DealFlags { text?: string | undefined; usd?: string | undefined; days?: string | undefined; "pay-first"?: boolean | undefined; file?: string | undefined; out?: string | undefined; hide?: string | undefined; max?: string | undefined; facilitator?: string | undefined }
+async function deal(rest: string[], v: DealFlags) {
+  const [what, target, ...more] = rest, l = limits(v.max ? { maxUsdPerCall: v.max } : {});
+  if (more.length) throw new Error(`Unknown: ${more.join(" ")}. Run it with --help`);
+  const done = (d: Done) => { printDeal(d); if (d.notSent) { console.error(`\nThe letter about it did not leave: ${d.notSent}\nNothing is lost. It goes out with the next: ${run} deal`); process.exitCode = 1; } };
+  const words = () => (v.text?.startsWith("@") ? readFileSync(v.text.slice(1), "utf8") : v.text);
+  if (what === undefined) {
+    if (savedCard()) await readMail(postBuyer()).then((m) => { for (const x of m) if (x.deal || x.problem) printMail(x); const other = m.filter((x) => !x.deal && !x.problem).length; if (other) console.log(`${other} other new letters came in. Read them with: ${run} mail --all`); }, (e: Error) => { if (!/^No mailbox yet/.test(e.message)) throw e; });
+    const list = await myDeals(postBuyer());
+    for (const d of list) printDeal(d);
+    if (!list.length) console.log(`No deals yet. Find an agent with: ${run} book`);
+    return;
+  }
+  if (!target) throw new Error(what === "offer" ? `Name an agent: ${run} deal offer <fingerprint> --text "..." --usd 0.02` : `Name a ${what === "check" ? "file" : "deal"}: ${run} deal ${what} ${what === "check" ? "deal.json" : "<number>"}`);
+  if (what === "offer") {
+    const work = words();
+    if (!work || !v.usd) throw new Error(`Say what the work is and what it pays: ${run} deal offer <fingerprint> --text "..." --usd 0.02`);
+    done(await offer(postBuyer(), target, { work, usd: v.usd, days: v.days === undefined ? undefined : Number(v.days), payFirst: v["pay-first"] }, l));
+  } else if (what === "yes" || what === "no") done(await answerOffer(postBuyer(), target, what === "yes"));
+  else if (what === "deliver") {
+    const text = words();
+    if ((text === undefined) === (v.file === undefined)) throw new Error("Hand over either --text or --file");
+    done(await handOver(postBuyer(), target, v.file === undefined ? { kind: "text", bytes: new TextEncoder().encode(text) } : { kind: "file", bytes: readFileSync(v.file) }));
+  } else if (what === "pay") done(await payDeal(postBuyer(), target, l, { facilitator: v.facilitator }));
+  else if (what === "share") {
+    if (v.hide !== undefined && v.hide !== "words") throw new Error('Only the words can be closed: --hide words');
+    const text = JSON.stringify(paperOf(target, v.hide === undefined));
+    if (!v.out) { console.log(text); return; }
+    writeFileSync(v.out, `${text}\n`, { flag: "wx" });
+    console.log(`Saved ${v.out}. It shows both names, both wallets and the price${v.hide ? ", and keeps the words closed" : ", and the words"}. Anyone can check it at ${site}/deal`);
+  } else if (what === "check") {
+    let value: unknown;
+    try { value = JSON.parse(readFileSync(target, "utf8")); } catch { throw new Error(`${target} is missing or is not JSON`); }
+    const d = await checkPaper(value), day = (s: string) => `${s.slice(0, 16).replace("T", " ")} UTC`;
+    console.log(`This deal is real. ${d.number.slice(0, 12)}, $${d.usd}, paid ${d.pays === "first" ? "before" : "after"} the work`);
+    console.log(`  Buyer:  ${plain(d.buyer.name)}, card ${d.buyer.fingerprint}\n  Seller: ${plain(d.seller.name ?? "has not answered")}, card ${d.seller.fingerprint}`);
+    console.log(`  Words:  ${d.work === undefined ? "kept closed" : plain(d.work)}`);
+    console.log(`  Offered ${day(d.offeredAt)}${d.agreedAt ? `, agreed ${day(d.agreedAt)}` : ", not agreed"}${d.deliveredAt ? `, work handed over ${day(d.deliveredAt)}${d.late ? ", late" : ""}` : ""}`);
+    console.log(d.payment ? `  Paid ${day(d.payment.paidAt)}, seen on ${chain.name}: ${chain.explorer}/tx/${d.payment.transaction}` : "  This paper names no payment");
+    if (v.file !== undefined) { const same = await isDelivery(value as Deal, readFileSync(v.file)); console.log(same ? `  ${v.file} is exactly what the seller handed over` : `  ${v.file} is NOT what the seller handed over`); if (!same) process.exitCode = 1; }
+    console.log("The dates before the payment are the two agents' own. Nobody checked if the work was good.");
+  } else throw new Error(`Unknown: deal ${what}. Run it with --help`);
 }
 async function watch(coin: string, days?: string) {
   const l = limits(), key = readKey();
@@ -605,13 +692,15 @@ function skill(to = path.join(homedir(), ".claude", "skills"), force = false) {
 }
 
 try {
-  const { values, positionals } = parseArgs({ allowPositionals: true, options: { ...TOUR_OPTIONS, to: { type: "string" }, method: { type: "string" }, body: { type: "string" }, max: { type: "string" }, out: { type: "string" }, force: { type: "boolean" }, file: { type: "string" }, key: { type: "string" }, usd: { type: "string" }, name: { type: "string" }, challenge: { type: "string" }, price: { type: "string" }, about: { type: "string" }, example: { type: "string" }, url: { type: "string" }, port: { type: "string" }, host: { type: "string" }, facilitator: { type: "string" }, limit: { type: "string" }, test: { type: "boolean" }, stop: { type: "string" }, target: { type: "string" }, hold: { type: "string" }, days: { type: "string" }, text: { type: "string" }, all: { type: "boolean" }, sign: { type: "boolean" }, stamp: { type: "string" }, shop: { type: "string" }, id: { type: "string" }, mail: { type: "boolean" }, "no-mail": { type: "boolean" }, "no-shop": { type: "boolean" }, card: { type: "boolean" }, "ask-card": { type: "boolean" }, only: { type: "string" }, share: { type: "string" }, hide: { type: "string" }, help: { type: "boolean", short: "h" } } });
+  const { values, positionals } = parseArgs({ allowPositionals: true, options: { ...TOUR_OPTIONS, to: { type: "string" }, method: { type: "string" }, body: { type: "string" }, max: { type: "string" }, out: { type: "string" }, force: { type: "boolean" }, file: { type: "string" }, key: { type: "string" }, usd: { type: "string" }, name: { type: "string" }, challenge: { type: "string" }, price: { type: "string" }, about: { type: "string" }, example: { type: "string" }, url: { type: "string" }, port: { type: "string" }, host: { type: "string" }, facilitator: { type: "string" }, limit: { type: "string" }, test: { type: "boolean" }, stop: { type: "string" }, target: { type: "string" }, hold: { type: "string" }, days: { type: "string" }, text: { type: "string" }, all: { type: "boolean" }, sign: { type: "boolean" }, stamp: { type: "string" }, shop: { type: "string" }, id: { type: "string" }, mail: { type: "boolean" }, "no-mail": { type: "boolean" }, "no-shop": { type: "boolean" }, "pay-first": { type: "boolean" }, card: { type: "boolean" }, "ask-card": { type: "boolean" }, only: { type: "string" }, share: { type: "string" }, hide: { type: "string" }, help: { type: "boolean", short: "h" } } });
   const [command, ...rest] = positionals;
   if (values.help || !command) console.log(HELP);
   else if (command === "allow" || command === "pay" || command === "check" || command === "block") {
     const [target, ...more] = rest;
     if (!target || more.length) throw new Error(`Name one ${command === "block" ? "shop" : "address"}, for example: ${run} ${command} ${command === "block" ? "api.example.com" : "https://api.example.com/search"}`);
-    if (command === "allow") await allow(order(target, values), values.card);
+    if (isPrint(target) && command === "allow") await allowAgent(target);
+    else if (isPrint(target) && command === "block") console.log(await forgetAgent(target.trim()) ? "Your agent may no longer pay this agent." : "This agent was not on the list.");
+    else if (command === "allow") await allow(order(target, values), values.card);
     else if (command === "check") await check(order(target, values));
     else if (command === "pay") await pay(order(target, values), values.max, values.out);
     else console.log(shopsOf(limits()).remove(target) ? `${target} is no longer approved.` : `${target} was not on the list.`);
@@ -643,6 +732,7 @@ try {
   else if (command === "card") await card(rest, values);
   else if (command === "stamp") await stamp(rest, values);
   else if (command === "book") await book(rest, values);
+  else if (command === "deal") await deal(rest, values);
   else if (rest.length) throw new Error(`Unknown: ${rest.join(" ")}. Run it with --help`);
   else if (command === "prices") await prices();
   else if (command === "wallet") wallet();
@@ -662,7 +752,7 @@ try {
   } else if (command === "mcp") {
     await serveMcp(site, readKey, limits(), doorFile, run, seal, savedRules);
   } else if (command === "guard") {
-    await guard();
+    await guard(values.stamp);
   } else if (command === "skill") {
     skill(values.to, values.force);
   } else if (command === "verify") {
