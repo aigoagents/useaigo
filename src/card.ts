@@ -1,8 +1,9 @@
 // An agent's card: a name, the wallet it pays from and a post-quantum key, each vouching for the other. Runs in Node and in a browser.
 import { ml_dsa65 as dsa } from "@noble/post-quantum/ml-dsa.js";
+import { slh_dsa_sha2_128s as slh } from "@noble/post-quantum/slh-dsa.js";
 import { recoverMessageAddress, type LocalAccount } from "viem";
 import { follows, type KeyChange } from "./keychange.ts";
-import { b64, fingerprint, hex, unb64 } from "./seal.ts";
+import { b64, fingerprint, hex, sha256, unb64, type Bytes } from "./seal.ts";
 
 export interface AgentCard {
   type: "aigo agent card v1";
@@ -17,17 +18,30 @@ export interface AgentCard {
   keySignature: string;
   /** How the agent came to this key, oldest first. Each step carries its own two signatures. */
   changes?: KeyChange[];
+  /** A second post-quantum key on other mathematics: hashes instead of lattices. If one kind is ever broken, the other still stands. */
+  second?: SecondKey;
 }
+/** The first key says that this second one is its own, and the second signs the same words as the first. */
+export interface SecondKey { algorithm: "SLH-DSA-SHA2-128s"; key: string; keySignature: string; signature: string }
 /** Shows that whoever answers holds the card's key right now. */
 export interface CardAnswer { type: "aigo card answer v1"; card: AgentCard; challenge: string; at: string; signature: string }
-export interface CardKey { publicKey: Uint8Array; secretKey: Uint8Array }
+export interface CardKey { publicKey: Uint8Array; secretKey: Uint8Array; /** Both keys grow from this one, so there is one thing to keep safe. */ seed?: Uint8Array }
 /** Only what the signatures cover. The name is the agent's own choice, so nobody has checked it. */
-export interface CheckedCard { name: string; wallet: string; fingerprint: string; issuedAt: string; /** The older fingerprint you asked for, when that key handed over to this one. Keep the new one from now on. */ movedFrom?: string }
+export interface CheckedCard { name: string; wallet: string; fingerprint: string; issuedAt: string; /** The fingerprint of its second key, when the card has one. A copy without it still passes, so remember that you saw one. */ second?: string; /** The older fingerprint you asked for, when that key handed over to this one. Keep the new one from now on. */ movedFrom?: string }
 
 const utf8 = (s: string) => new TextEncoder().encode(s);
 // A signature made for one use can never pass as the other, or as a line of Guard's record.
 const CARD = { context: utf8("aigo agent card v1") }, ANSWER = { context: utf8("aigo card answer v1") };
-export const cardKeyFrom = (seed: Uint8Array): CardKey => dsa.keygen(seed);
+const SECOND = { context: utf8("aigo agent card second key v1") }, OTHER = { context: utf8("aigo agent card v1 second") };
+export const cardKeyFrom = (seed: Uint8Array): CardKey => ({ ...dsa.keygen(seed), seed });
+/** Named apart from every other fingerprint, so a stamp of this can never be mistaken for a stamp of some file. */
+export const secondPrint = async (key: string) => hex(await sha256(new Uint8Array([...utf8("aigo second card key v1\n"), ...unb64(key, 32)]) as Bytes));
+const secondKeyFrom = async (seed: Uint8Array) => {
+  const part = (n: number) => sha256(new Uint8Array([...utf8(`aigo second card key seed v1 ${n}\n`), ...seed]) as Bytes);
+  return slh.keygen(new Uint8Array([...await part(1), ...(await part(2)).slice(0, 16)]));
+};
+/** The card without its second key, for letters, deals and answers, where every byte is paid for or has to fit. */
+export function slim({ second: _, ...card }: AgentCard): AgentCard { return card; }
 
 /** 1 to 40 letters, digits, spaces and . _ - so a name cannot hide other text or look like something else on a screen. */
 export const NAME = /^[A-Za-z0-9](?:[A-Za-z0-9 ._-]{0,38}[A-Za-z0-9])?$/;
@@ -40,7 +54,12 @@ export async function makeCard(name: string, wallet: LocalAccount, key: CardKey,
   if (!NAME.test(name)) throw new Error("A name has 1 to 40 letters, digits, spaces, dots, dashes or underscores");
   const publicKey = b64(key.publicKey), issuedAt = now.toISOString(), address = wallet.address.toLowerCase();
   const text = words({ name, wallet: address, print: await fingerprint(publicKey), issuedAt });
-  return { type: "aigo agent card v1", name, wallet: address, algorithm: "ML-DSA-65", key: publicKey, issuedAt, walletSignature: await wallet.signMessage({ message: text }), keySignature: b64(dsa.sign(utf8(text), key.secretKey, CARD)), ...(changes.length && { changes }) };
+  let second: SecondKey | undefined;
+  if (key.seed) {
+    const own = await secondKeyFrom(key.seed);
+    second = { algorithm: "SLH-DSA-SHA2-128s", key: b64(own.publicKey), keySignature: b64(dsa.sign(own.publicKey, key.secretKey, SECOND)), signature: b64(slh.sign(utf8(text), own.secretKey, OTHER)) };
+  }
+  return { type: "aigo agent card v1", name, wallet: address, algorithm: "ML-DSA-65", key: publicKey, issuedAt, walletSignature: await wallet.signMessage({ message: text }), keySignature: b64(dsa.sign(utf8(text), key.secretKey, CARD)), ...(changes.length && { changes }), ...(second && { second }) };
 }
 
 /**
@@ -61,7 +80,15 @@ export async function checkCard(value: unknown, expected?: string): Promise<Chec
   if (!own) throw new Error("The post-quantum key did not sign this card");
   const signer = await recoverMessageAddress({ message: text, signature: c.walletSignature as `0x${string}` }).catch(() => "");
   if (signer.toLowerCase() !== c.wallet) throw new Error("The wallet on this card did not sign it");
-  return { name: c.name, wallet: c.wallet, fingerprint: print, issuedAt: c.issuedAt, ...(known !== undefined && known !== print && { movedFrom: known }) };
+  let second: string | undefined;
+  if (c.second !== undefined) {
+    try {
+      const s = c.second, other = unb64(s.key, 32);
+      if (s.algorithm === "SLH-DSA-SHA2-128s" && dsa.verify(unb64(s.keySignature, 3309), other, key, SECOND) && slh.verify(unb64(s.signature, 7856), utf8(text), other, OTHER)) second = await secondPrint(s.key);
+    } catch { /* stays undefined */ }
+    if (!second) throw new Error("The card's second key does not belong to it, or did not sign it");
+  }
+  return { name: c.name, wallet: c.wallet, fingerprint: print, issuedAt: c.issuedAt, ...(second && { second }), ...(known !== undefined && known !== print && { movedFrom: known }) };
 }
 
 /* ---------- is it really this agent, now? ---------- */

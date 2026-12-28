@@ -32,6 +32,7 @@ On Windows, write `cmd /c npx` in place of `npx`. For other apps, the SDK and al
 | Account check: all open positions together, and what breaks first | $0.004 |
 | Seller check: who really pays an x402 seller | $0.006 |
 | Token check: can a token on Base be sold again | $0.007 |
+| [Launch board](https://useaigo.com/launches): the busiest launches on o1, each already tried | free |
 | Market memory: how long one side has been crowded | $0.008 |
 | What if: an account before and after a planned trade | $0.009 |
 | Tap on the shoulder: a letter when the crowded side turns, for a week | $0.012 |
@@ -113,6 +114,7 @@ Every question is closed on your computer before it leaves, without any setting.
 | Signature on each answer | ML-DSA-65 | `src/seal.ts` |
 | Second signature on each line of Guard's record | ML-DSA-65, next to the trading key's own | `web/record-check.ts` |
 | Agent card: a name, the wallet and the agent's own key | ML-DSA-65, next to the wallet's signature | `src/card.ts` |
+| A second key on the card, on other mathematics | SLH-DSA-SHA2-128s | `src/card.ts` |
 | A key that changes: the old one signs for the new one | ML-DSA-65, both keys sign | `src/keychange.ts` |
 
 The agent checks the signature before it trusts an answer. If sealing fails, it stops and never sends the question open.
@@ -158,6 +160,7 @@ You can see what each side learns at [useaigo.com/sealed](https://useaigo.com/se
 | How are sellers found, and their texts cleaned? | `src/find.ts` |
 | How does the coin box take a payment? | `src/till.ts` |
 | How is a token bought and sold without real money? | `src/token.ts` |
+| How are the launches on o1 tried and compared with their terms? | `src/launches.ts` |
 | How does Guard see that two accounts are tied? | `web/footprint.ts` for Hyperliquid, `src/origin.ts` and `src/funding.ts` for Base |
 
 ## Build and test

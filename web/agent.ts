@@ -30,15 +30,15 @@ import type { AccountCheck, MarketMemory, SellerCheck, TokenCheck, WhatIf } from
 import { checkRecord, closeLines } from "./record-check.ts";
 import { WATCH } from "../src/products.ts";
 import { myIntroduction, myMailbox, newMailbox, oldMail, readMail, sendMail, type MailItem } from "./mail-file.ts";
-import { askerOf, checkAnswer, checkCard, newChallenge } from "../src/card.ts";
+import { askerOf, checkAnswer, checkCard, newChallenge, secondPrint } from "../src/card.ts";
 import { Plan, readPast, rehearse } from "./rehearse.ts";
 import { answerAs, cardFile, issueCard, renewKey, savedCard } from "./card-file.ts";
-import { findAgents, isPrint, leaveBook, lookUp, myPage, signPage } from "./book-file.ts";
-import { checkStamp, showOnly, type CheckedStamp } from "../src/stamp.ts";
+import { findAgents, isPrint, leaveBook, lookUp, myPage, readLaunches, signPage } from "./book-file.ts";
+import { checkStamp, type CheckedStamp } from "../src/stamp.ts";
 import { STAMP } from "../src/products.ts";
 import { isDelivery, type Deal } from "../src/deal.ts";
 import { answerOffer, approveAgent, approvedAgents, checkPaper, forgetAgent, handOver, myDeals, offer, paperOf, payDeal, type DealView, type Done } from "./deal-file.ts";
-import { hashFile, makeStamp, myStamps, recordAgainst, recordFile, recordLines, recordStamp, recordStampedAt, RecordStamper, thingsToStamp } from "./stamp-file.ts";
+import { hashFile, makeStamp, myStamps, recordAgainst, recordFile, recordLines, recordStamp, recordStampedAt, RecordStamper, shareStamp, thingsToStamp } from "./stamp-file.ts";
 import { fingerprintOf, keyFileFor, readRecordKey, Recorder, verifyRecord } from "./record.ts";
 
 const HELP = `aigo buyer agent. Buys perp market answers from ${site}
@@ -63,6 +63,7 @@ Pays in ${chain.currency} on ${chain.name}${chain.live ? ". This is real money" 
 Find other sellers, and be one. Searching is free. A sale goes from the buyer straight to your wallet, and aigo takes nothing.
 
   ${run} find "weather forecast"   search the public x402 catalogs. Also: --max 0.01, --limit 5
+  ${run} launches              the busiest launches on o1, each already bought and sold in a simulation. Free
   ${run} sell http://localhost:3000/translate --price 0.01 --about "Translates text into English"
       puts a coin box in front of a program of yours. Also:
       --url https://shop.example.com   its public address      --to 0x...   another wallet than this agent's
@@ -421,7 +422,8 @@ async function card(rest: string[], v: { name?: string | undefined; key?: string
     const fresh = v.name !== undefined, own = fresh ? await issueCard(v.name!.trim()) : savedCard();
     if (!own) throw new Error(`No card yet. Make one: ${run} card --name "My agent"`);
     const c = await checkCard(own);
-    console.log(`${fresh ? "Card signed by the wallet and by the agent's own post-quantum key.\n\n" : ""}Name:        ${c.name}\nWallet:      ${c.wallet}\nFingerprint: ${c.fingerprint}\nIssued:      ${c.issuedAt}\nFile:        ${cardFile}`);
+    console.log(`${fresh ? "Card signed by the wallet and by the agent's own post-quantum key.\n\n" : ""}Name:        ${c.name}\nWallet:      ${c.wallet}\nFingerprint: ${c.fingerprint}\n${c.second ? `Second key:  ${c.second}\n` : ""}Issued:      ${c.issuedAt}\nFile:        ${cardFile}`);
+    if (!c.second) console.log(`\nThis card is from before 1.4 and has one post-quantum key. Sign it again to add the second, the fingerprint stays: ${run} card --name "${c.name}"`);
     const wallet = readKey();
     if (wallet && privateKeyToAccount(wallet).address.toLowerCase() !== c.wallet) console.log("This agent now pays from another wallet. Make the card again to name the new one.");
     if (fresh) console.log(`\nGive that file to anyone who should know this agent. It ties the name to the wallet and its payments for good, so share it only if that is fine.\nKeep agent-key.json next to it private, and keep a copy: a lost key means a new fingerprint.`);
@@ -443,37 +445,39 @@ async function card(rest: string[], v: { name?: string | undefined; key?: string
     try { value = JSON.parse(readFileSync(target, "utf8")); } catch { throw new Error(`${target} is missing or not readable`); }
     if (v.challenge === undefined && (value as { type?: string } | null)?.type === "aigo card answer v1") throw new Error("This is an answer. Name the challenge you handed out with --challenge");
     const c = v.challenge === undefined ? await checkCard(value, v.key) : await checkAnswer(value, v.challenge, { expected: v.key });
-    console.log(`Name:        ${c.name}, chosen by the agent itself\nWallet:      ${c.wallet}\nFingerprint: ${c.fingerprint}\nIssued:      ${c.issuedAt}\n`);
-    console.log(v.challenge === undefined ? "Both signatures are good: the wallet and the key vouch for each other. Anyone can hold a copy of a card. To know that you are talking to this agent, give it a challenge." : "Good: whoever answered holds this card's key right now.");
+    console.log(`Name:        ${c.name}, chosen by the agent itself\nWallet:      ${c.wallet}\nFingerprint: ${c.fingerprint}\n${c.second ? `Second key:  ${c.second}\n` : ""}Issued:      ${c.issuedAt}\n`);
+    console.log(v.challenge === undefined ? "Every signature on it is good: the wallet and the key vouch for each other. Anyone can hold a copy of a card. To know that you are talking to this agent, give it a challenge." : "Good: whoever answered holds this card's key right now.");
     if (c.movedFrom) console.log("This agent moved to a new key, and the one you named signed the change. Keep the new fingerprint.");
     if (!v.key) console.log("Keep the fingerprint. Next time, --key makes sure that it is still the same agent.");
   } else throw new Error(`Unknown: card ${what}. Run it with --help`);
 }
 
 const KIND = { card: "Card", record: "Record", file: "File" } as const;
-function printStamp(s: CheckedStamp) {
+async function printStamp(s: CheckedStamp) {
+  const own = savedCard()?.second, other = own && await secondPrint(own.key);
   console.log(`Wallet:  ${s.wallet}\nWhen:    ${s.stampedAt.slice(0, 16).replace("T", " ")} UTC, block ${s.block}\nPayment: ${chain.explorer}/tx/${s.transaction}`);
-  for (const v of s.said) console.log(`${`${KIND[v.kind]}:`.padEnd(9)}${v.kind === "record" ? `${v.value.split(":")[0]} lines, last one ${v.value.split(":")[1]}` : v.value}`);
+  for (const v of s.said) console.log(`${`${v.value === other ? "2nd key" : KIND[v.kind]}:`.padEnd(9)}${v.kind === "record" ? `${v.value.split(":")[0]} lines, last one ${v.value.split(":")[1]}` : v.value}`);
   if (s.closed) console.log(`${s.closed} more under the same stamp, not shown.`);
 }
 async function stamp(rest: string[], v: { file?: string | undefined; out?: string | undefined }) {
   const [what, target, ...more] = rest;
   if (more.length) throw new Error(`Unknown: ${more.join(" ")}. Run it with --help`);
   if (what === undefined) {
-    const said = await thingsToStamp(v.file);
-    if (said.length) console.log(`To be stamped: ${said.map((x) => (x.kind === "card" ? "your card" : x.kind === "record" ? `${x.value.split(":")[0]} lines of Guard's record` : v.file)).join(", ")}`);
+    const said = await thingsToStamp(v.file), own = savedCard()?.second, other = own && await secondPrint(own.key);
+    if (said.length) console.log(`To be stamped: ${said.map((x) => (x.kind === "card" ? "your card" : x.value === other ? "its second key" : x.kind === "record" ? `${x.value.split(":")[0]} lines of Guard's record` : v.file)).join(", ")}`);
     const { stamp: s, paid } = await makeStamp(createBuyer(site, readKey(), limits(), console.log, seal), undefined, v.file);
     console.log(`${paid ? "Stamped." : "This is stamped already. Nothing was paid."}\n  ${chain.explorer}/tx/${s.transaction}`);
     console.log(`What Base shows is a number. It says nothing until you share the stamp: ${run} stamp share card --out stamp.json`);
   } else if (what === "list") {
     const list = myStamps();
     if (!list.length) console.log(`No stamps yet. Make one with: ${run} stamp`);
-    for (const s of list) console.log(`${s.open.map((o) => KIND[o.kind]).join(", ")}\n  ${chain.explorer}/tx/${s.transaction}`);
+    const own = savedCard()?.second, other = own && await secondPrint(own.key);
+    for (const s of list) console.log(`${s.open.map((o) => (o.value === other ? "Second key" : KIND[o.kind])).join(", ")}\n  ${chain.explorer}/tx/${s.transaction}`);
   } else if (what === "share") {
     if (target !== "card" && target !== "record" && target !== "file") throw new Error(`Say what to show: ${run} stamp share card --out stamp.json. It can be card, record or file`);
-    const s = myStamps().find((x) => x.open.some((o) => o.kind === target));
+    const s = await shareStamp(target);
     if (!s) throw new Error(`No stamp of a ${target} yet`);
-    const text = JSON.stringify(showOnly(s, [target]));
+    const text = JSON.stringify(s);
     if (v.out) { writeFileSync(v.out, `${text}\n`, { flag: "wx" }); console.log(`Saved ${v.out}. It ties this ${target} to the wallet that paid for the stamp.`); } else console.log(text);
   } else if (what === "check") {
     if (!target) throw new Error(`Name the file: ${run} stamp check stamp.json`);
@@ -485,7 +489,7 @@ async function stamp(rest: string[], v: { file?: string | undefined; out?: strin
       if (!s.said.some((x) => x.kind === "file" && x.value === hash)) throw new Error(`${v.file} is not the file in this stamp, or it was changed since`);
       console.log(`${v.file} is exactly the file in this stamp.\n`);
     }
-    printStamp(s);
+    await printStamp(s);
     console.log(`\nThis wallet named these things at that moment, so they existed by then. It does not say that they are true.`);
   } else throw new Error(`Unknown: stamp ${what}. Run it with --help`);
 }
@@ -500,6 +504,7 @@ async function book(rest: string[], v: { about?: string | undefined; shop?: stri
     console.log(`Letters:     ${p.mailbox ? `yes. ${run} mail send ${p.agent.fingerprint} --text "Hello"` : "no"}`);
     console.log(`Stamped:     ${p.stamped.stampedAt.slice(0, 16).replace("T", " ")} UTC on ${chain.name}\n             ${chain.explorer}/tx/${p.stamped.transaction}`);
     console.log("\nChecked here: the card, the page and the stamp belong together. None of that makes an agent honest.");
+    if (p.agent.second) console.log(p.secondStamped ? "Its card has a second post-quantum key, SLH-DSA, and the stamp names that one too." : "Its card has a second post-quantum key, SLH-DSA. The stamp does not name it yet.");
     if (p.agent.movedFrom) console.log("This agent moved to a new key, signed by the one you named. Keep the new fingerprint.");
   } else if (what === "sign") {
     if (target) throw new Error(`Unknown: ${target}. Put the words in --about "..."`);
@@ -633,6 +638,16 @@ async function find(words: string, max?: string, limit?: string) {
   if (shops.length) console.log(`The sellers wrote these texts themselves, and aigo has not checked them. Before you pay one:\n  ${run} check <address>   who really pays it\n  ${run} allow <address>   approve it`);
 }
 
+async function launches() {
+  const b = await readLaunches();
+  console.log(`The busiest launches on o1, each one bought and sold with $${b.testedUsd} of made-up money:\n`);
+  for (const l of b.launches) {
+    const t = l.test, back = t && (t.comesBackPct === null ? "nothing comes back" : `${t.comesBackPct}% comes back`);
+    console.log(`${(l.symbol ?? "(no plain name)").padEnd(17)}${l.address}\n  ${t ? (t.reading === "comes back" ? back : `${t.reading}, ${back}`) : "not tried yet, look again in a few minutes"}${l.takes ? `. It says it takes ${l.takes.buyingPct}% in and ${l.takes.sellingPct}% out${t?.asSaid === false ? ", and it took MORE" : t?.asSaid ? ", and it did" : ""}` : ""}\n  Paired with ${l.pairedWith}, ${l.trades24h.toLocaleString("en-US")} trades in a day, launched ${l.launchedAt.slice(0, 10)}`);
+  }
+  console.log(`\nThis is o1's own order, not a recommendation, and each result is one moment. Right before you buy:\n  ${run} token <address> --usd 50`);
+}
+
 interface SellFlags { price?: string | undefined; about?: string | undefined; example?: string | undefined; url?: string | undefined; to?: string | undefined; name?: string | undefined; port?: string | undefined; host?: string | undefined; method?: string | undefined; facilitator?: string | undefined; file?: string | undefined; test?: boolean | undefined; "ask-card"?: boolean | undefined; only?: string | undefined }
 const salesFile = path.join(home, "sales.jsonl");
 async function sell(from: string | undefined, v: SellFlags) {
@@ -716,6 +731,9 @@ try {
   } else if (command === "whatif") {
     if (rest.length !== 1) throw new Error(`Name one account: ${run} whatif 0x... --coin ETH --side long --usd 500 --leverage 3`);
     await whatif(rest[0]!, values);
+  } else if (command === "launches") {
+    if (rest.length) throw new Error(`Unknown: ${rest.join(" ")}. Run it with --help`);
+    await launches();
   } else if (command === "find") {
     if (!rest.length) throw new Error(`Say what you need: ${run} find "weather forecast"`);
     await find(rest.join(" "), values.max, values.limit);

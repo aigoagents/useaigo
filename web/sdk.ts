@@ -11,7 +11,7 @@ import { CAREFUL, Rules } from "./guard-rules.ts";
 import { Plan, readPast, rehearse as runPlan } from "./rehearse.ts";
 import { answerAs, issueCard, renewKey, savedCard } from "./card-file.ts";
 import { myIntroduction, myMailbox, newMailbox, oldMail, readMail, sendMail } from "./mail-file.ts";
-import { findAgents as searchBook, lookUp } from "./book-file.ts";
+import { findAgents as searchBook, lookUp, readLaunches } from "./book-file.ts";
 import { answerOffer, approvedAgents, checkPaper, handOver, myDeals, offer, paperOf, payDeal } from "./deal-file.ts";
 import { makeStamp } from "./stamp-file.ts";
 import { checkStamp as checkOnBase } from "../src/stamp.ts";
@@ -236,10 +236,10 @@ export interface Receipt {
 export type Paid<T> = T & { product: string; asOf: string; notice: string; paid: { transaction: string | undefined; receipt: Receipt | undefined; /** Set when tickets paid instead of the wallet. */ tickets?: number } };
 
 /** Who an agent is: a name of its own choice, the wallet it pays from, and an ML-DSA-65 key. The wallet and the key both sign it. */
-export interface AgentCard { type: "aigo agent card v1"; name: string; wallet: string; algorithm: "ML-DSA-65"; key: string; issuedAt: string; walletSignature: string; keySignature: string; /** Signed steps from older keys to this one. */ changes?: { type: "aigo key change v1"; use: "aigo identity" | "agent card"; from: string; to: string; oldSignature: string; newSignature: string }[] }
+export interface AgentCard { type: "aigo agent card v1"; name: string; wallet: string; algorithm: "ML-DSA-65"; key: string; issuedAt: string; walletSignature: string; keySignature: string; /** Signed steps from older keys to this one. */ changes?: { type: "aigo key change v1"; use: "aigo identity" | "agent card"; from: string; to: string; oldSignature: string; newSignature: string }[]; /** A second post-quantum key on other mathematics, since 1.4. */ second?: { algorithm: "SLH-DSA-SHA2-128s"; key: string; keySignature: string; signature: string } }
 export interface CardAnswer { type: "aigo card answer v1"; card: AgentCard; challenge: string; at: string; signature: string }
 /** What the signatures cover. Keep `fingerprint` to recognise the same agent next time. */
-export interface CheckedCard { name: string; wallet: string; fingerprint: string; issuedAt: string; /** The older fingerprint you asked for, when that key signed the change to this one. */ movedFrom?: string }
+export interface CheckedCard { name: string; wallet: string; fingerprint: string; issuedAt: string; /** The fingerprint of its second key, when the card has one. */ second?: string; /** The older fingerprint you asked for, when that key signed the change to this one. */ movedFrom?: string }
 /** Free, offline. Throws when a signature is wrong, or when the key is not the `fingerprint` you expect. A copied card passes too: use a challenge to know who you talk to. */
 export const checkCard: (card: unknown, fingerprint?: string) => Promise<CheckedCard> = cards.checkCard;
 /** For shops and agents that want to know who is asking. `host` is your own address. Keep the challenge, and accept it once. */
@@ -260,6 +260,20 @@ export interface FoundShop {
 }
 /** Free, needs no wallet. Searches the public x402 catalogs for sellers that take USDC on Base. */
 export const findShops: (query: string, options?: { /** Highest price per request. */ maxUsd?: string; /** 1 to 20, default 8. */ limit?: number }) => Promise<FoundShop[]> = async (query, options) => (await searchCatalogs(query, chain, options)).shops;
+
+/** One launch on o1's launchpad on Base. */
+export interface Launch {
+  address: string;
+  /** Chosen by whoever launched it. null when it is not short plain text. */
+  symbol: string | null;
+  pairedWith: string; launchedAt: string; trades24h: number; volume24hUsd: number;
+  /** What the launch says its pool keeps, each way. */
+  takes: { buyingPct: number; sellingPct: number } | null;
+  /** null while it waits for its turn. `asSaid` is false when the pool took more than the launch says, and null when that could not be compared. */
+  test: { reading: string; comesBackPct: number | null; comesBackDayLaterPct: number | null; asSaid: boolean | null; codeCanChange: boolean; notes: string[]; testedAt: string } | null;
+}
+/** Free, needs no wallet. The busiest launches on o1, each bought and sold with $50 of made-up money in a simulation. Not a recommendation. */
+export const launches: () => Promise<{ listedAt: string; testedUsd: number; note: string; launches: Launch[] }> = readLaunches;
 
 /** One thing for sale: a function of yours, or a program that already answers at `from`. */
 export interface Ware {

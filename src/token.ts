@@ -43,7 +43,11 @@ const KEY = parseAbiParameters("(address,address,uint24,int24,address)"), SWAP =
 
 interface Call { from?: string; to: string; data?: Hex; value?: Hex; gasPrice?: Hex }
 interface Result { status: Hex; returnData: Hex; logs?: { address: string; topics: string[]; data: string }[]; error?: { message: string } }
-interface Money { address: Hex; name: string; decimals: number; usd: number }
+interface Money {
+  address: Hex; name: string; decimals: number; usd: number;
+  /** For a coin that has to be bought first: how, and how much of it the test then holds. */
+  first?: Call[]; amount?: bigint;
+}
 interface Route {
   venue: string; pay: Money; pool: Hex;
   /** Everything needed to swap `amount` of `from`, approvals included. */
@@ -61,6 +65,8 @@ export interface TokenTest {
   tries: Try[];
   /** Every pool found, and roughly how much money the fullest one holds. */
   pools: number; fullestUsd: number;
+  /** Coins its other pools are paired with that the check could not get hold of. */
+  outOfReach: string[];
   bornAt: number; changeable: boolean; owner: string | null; block: number; at: number;
 }
 export interface Try { pool: string;  venue: string; against: string; bought: boolean; /** Part of the money that comes back, or null when the sale fails. */ now: number | null; dayLater: number | null; /** Part of the tokens the token itself keeps on the way. */ keepsBuying: number; keepsSelling: number }
@@ -91,13 +97,14 @@ export async function testToken(o: TokenOptions, address: string): Promise<Token
   const facts: Call[] = (["symbol", "decimals", "owner"] as const).map((functionName) => ({ to: token, data: encodeFunctionData({ abi, functionName }) }));
   const prices: Call[] = ["0xd0b53D9277642d899DF5C87A3966A349A798F224", "0x9c087Eb773291e50CF6c6a90ef0F4500e349B903"].map((to) => ({ to, data: encodeFunctionData({ abi, functionName: "slot0" }) }));
   const quotes = [WETH, usdc, VIRTUAL] as Hex[];
-  const spots = quotes.flatMap((q, money) => [
+  const spotsOf = (token: Hex) => quotes.flatMap((q, money) => same(q, token) ? [] : [
     { money, venue: "Uniswap v2", kind: "v2" as const, n: 0, router: V2.router, call: { to: V2.factory, data: encodeFunctionData({ abi, functionName: "getPair", args: [token, q] }) } },
     ...[100, 500, 3000, 10_000].map((n) => ({ money, venue: "Uniswap v3", kind: "v3" as const, n, router: V3.router, call: { to: V3.factory, data: encodeFunctionData({ abi, functionName: "getPool", args: [token, q, n] }) } })),
     ...[0, 1].map((n) => ({ money, venue: "Aerodrome", kind: "aero" as const, n, router: AERO.router, call: { to: AERO.factory, data: encodeFunctionData({ abi: aero, functionName: "getPool", args: [token, q, n === 1] }) } })),
     ...[100, 500, 2500, 10_000].map((n) => ({ money, venue: "PancakeSwap v3", kind: "cake" as const, n, router: CAKE.router, call: { to: CAKE.factory, data: encodeFunctionData({ abi, functionName: "getPool", args: [token, q, n] }) } })),
     ...SLIPS.flatMap(({ venue, factory, router }) => [1, 10, 50, 100, 200, 250, 2000].map((n) => ({ money, venue, kind: "slip" as const, n, router, call: { to: factory, data: encodeFunctionData({ abi: slip, functionName: "getPool", args: [token, q, n] }) } }))),
   ]);
+  const spots = spotsOf(token);
   const [now, code, slots, [first]] = await Promise.all([
     ask<{ timestamp: string }>("eth_getBlockByNumber", [hex(block), false]),
     ask<string>("eth_getCode", [token, hex(block)]),
@@ -113,75 +120,102 @@ export async function testToken(o: TokenOptions, address: string): Promise<Token
   // WETH/USDC gives USDC units for each wei. VIRTUAL/WETH gives wei for each unit of VIRTUAL.
   const ethUsd = root(first![3]) ** 2 * 1e12, moneys: Money[] = [{ address: WETH, name: "ETH", decimals: 18, usd: ethUsd }, { address: usdc, name: "USDC", decimals: 6, usd: 1 }, { address: VIRTUAL, name: "VIRTUAL", decimals: 18, usd: root(first![4]) ** 2 * ethUsd }];
 
-  const routes: Route[] = [];
-  spots.forEach((s, i) => {
-    const pool = addressIn(first![facts.length + prices.length + i]);
-    if (!pool) return;
-    routes.push({ venue: s.venue, pay: moneys[s.money]!, pool, swap(who, from, to, amount) {
+  const routesIn = (spots: ReturnType<typeof spotsOf>, results: Result[]) => spots.flatMap((s, i): Route[] => {
+    const pool = addressIn(results[i]);
+    if (!pool) return [];
+    return [{ venue: s.venue, pay: moneys[s.money]!, pool, swap(who, from, to, amount) {
       const data = s.kind === "v2" ? encodeFunctionData({ abi, functionName: "swapExactTokensForTokensSupportingFeeOnTransferTokens", args: [amount, 0n, [from, to], who, FAR] })
         : s.kind === "v3" ? encodeFunctionData({ abi, functionName: "exactInputSingle", args: [[from, to, s.n, who, amount, 0n, 0n]] })
         : s.kind === "aero" ? encodeFunctionData({ abi: aero, functionName: "swapExactTokensForTokensSupportingFeeOnTransferTokens", args: [amount, 0n, [[from, to, s.n === 1, AERO.factory]], who, FAR] })
         : encodeFunctionData({ abi: s.kind === "cake" ? cake : slip, functionName: "exactInputSingle", args: [[from, to, s.n, who, FAR, amount, 0n, 0n]] });
       return [approve(from, s.router), { to: s.router, data }];
-    } });
+    } }];
   });
+  const routes = routesIn(spots, first!.slice(facts.length + prices.length));
   // Uniswap v4 has no list of pools by token. Launchers open one together with the token, so its first blocks are read, and the plain pools are asked for by name.
   o.onStep?.("Looking for the day it was made");
-  const born = await birth(ask, o.chain.pastRpcs, token, block), v4: { key: Key; money: number }[] = [];
+  const born = await birth(ask, o.chain.pastRpcs, token, block);
   const coins = [ETH, WETH, low(usdc), VIRTUAL], moneyOf = (a: string) => [0, 0, 1, 2][coins.indexOf(low(a))];
-  const search = async (from: number, to: number, urls: readonly string[]) => (await Promise.all([[null, word(token)], [word(token), null]].map(([x, y]) => ask<{ topics: string[]; data: Hex }[]>("eth_getLogs", [{ address: V4.manager, fromBlock: hex(from), toBlock: hex(to), topics: [OPENED, null, x, y] }], urls)))).flat();
+  const search = async (token: Hex, from: number, to: number, urls: readonly string[]) => (await Promise.all([[null, word(token)], [word(token), null]].map(([x, y]) => ask<{ topics: string[]; data: Hex }[]>("eth_getLogs", [{ address: V4.manager, fromBlock: hex(from), toBlock: hex(to), topics: [OPENED, null, x, y] }], urls)))).flat();
   // A young token's whole life can be searched. For an older one the nodes only give its first blocks.
   const young = clock * 1000 - born.at < YOUNG_DAYS * 86_400_000, spans = young ? Math.ceil((block - born.block + 1) / SPAN) : 1;
   const logs = young
-    ? (await Promise.all(Array.from({ length: spans }, (_, i) => search(born.block + i * SPAN, Math.min(block, born.block + (i + 1) * SPAN - 1), [o.chain.logsRpc])))).flat()
-    : await search(born.block, born.block + 99, o.chain.nearLogs);
-  for (const l of logs) {
-    const pair = [addressOf(l.topics[2]!), addressOf(l.topics[3]!)] as const, money = moneyOf(same(pair[0], token) ? pair[1] : pair[0]);
-    const [fee, spacing, hooks] = decodeAbiParameters(parseAbiParameters("uint24,int24,address,uint160,int24"), l.data);
-    if (money !== undefined) v4.push({ key: [pair[0], pair[1], fee, spacing, hooks], money });
-  }
-  for (const [coin, money] of [[ETH, 0], [low(usdc) as Hex, 1]] as const) for (const [fee, spacing] of [[500, 10], [3000, 60], [10_000, 200]] as const) {
-    const key: Key = coin < token ? [coin, token, fee, spacing, ETH] : [token, coin, fee, spacing, ETH];
-    if (!v4.some((v) => low(String(v.key)) === low(String(key)))) v4.push({ key, money });
-  }
-  const v4Routes = v4.map(({ key, money }): Route => ({ venue: "Uniswap v4", pay: same(key[0], ETH) ? { ...moneys[0]!, address: ETH } : moneys[money]!, pool: keccak256(encodeAbiParameters(KEY, [key])), swap(_who, from, to, amount) {
+    ? (await Promise.all(Array.from({ length: spans }, (_, i) => search(token, born.block + i * SPAN, Math.min(block, born.block + (i + 1) * SPAN - 1), [o.chain.logsRpc])))).flat()
+    : await search(token, born.block, born.block + 99, o.chain.nearLogs);
+  const keysIn = (token: Hex, logs: { topics: string[]; data: Hex }[]) => logs.map((l): { key: Key; other: Hex } => {
+    const pair = [addressOf(l.topics[2]!), addressOf(l.topics[3]!)] as const, [fee, spacing, hooks] = decodeAbiParameters(parseAbiParameters("uint24,int24,address,uint160,int24"), l.data);
+    return { key: [pair[0], pair[1], fee, spacing, hooks], other: low(same(pair[0], token) ? pair[1] : pair[0]) as Hex };
+  });
+  const plain = (token: Hex) => ([[ETH, 0], [low(usdc) as Hex, 1]] as const).flatMap(([coin]) => ([[500, 10], [3000, 60], [10_000, 200]] as const).map(([fee, spacing]): { key: Key; other: Hex } => ({ key: coin < token ? [coin, token, fee, spacing, ETH] : [token, coin, fee, spacing, ETH], other: coin })));
+  const v4Route = (key: Key, pay: Money): Route => ({ venue: "Uniswap v4", pay, pool: keccak256(encodeAbiParameters(KEY, [key])), swap(_who, from, to, amount) {
     const run = concatHex(["0x06", "0x0c", "0x0f"]), params = [encodeAbiParameters(SWAP, [[key, same(from, key[0]), amount, 0n, "0x"]]), encodeAbiParameters(parseAbiParameters("address,uint256"), [from, MOST]), encodeAbiParameters(parseAbiParameters("address,uint256"), [to, 0n])];
     const go: Call = { to: V4.router, data: encodeFunctionData({ abi, functionName: "execute", args: ["0x10", [encodeAbiParameters(parseAbiParameters("bytes,bytes[]"), [run, params])], FAR] }), ...(same(from, ETH) && { value: hex(amount) }) };
     return same(from, ETH) ? [go] : [approve(from, V4.permit), { to: V4.permit, data: encodeFunctionData({ abi: permit, functionName: "approve", args: [from, V4.router, MOST, Number(FAR)] }) }, go];
-  } }));
+  } });
+  const known = (token: Hex, found: { key: Key; other: Hex }[]) => {
+    const all = [...found, ...plain(token)];
+    return all.filter((v, i) => moneyOf(v.other) !== undefined && all.findIndex((w) => low(String(w.key)) === low(String(v.key))) === i).map(({ key, other }) => ({ key, route: v4Route(key, same(other, ETH) ? { ...moneys[0]!, address: ETH } : moneys[moneyOf(other)!]!) }));
+  };
+  /** Roughly how much money each pool holds. */
+  const weigh = async (token: Hex, routes: Route[], v4: { key: Key; route: Route }[]) => {
+    const held = (await simulate([{ calls: [
+      ...routes.map((r) => ({ to: r.pay.address, data: encodeFunctionData({ abi, functionName: "balanceOf", args: [r.pool] }) })),
+      ...v4.flatMap(({ route }) => (["getLiquidity", "getSlot0"] as const).map((functionName) => ({ to: V4.view, data: encodeFunctionData({ abi, functionName, args: [route.pool] }) }))),
+    ] }]))[0]!;
+    const worth = new Map<Route, number>(routes.map((r, i) => [r, ok(held[i]) ? Number(BigInt(held[i]!.returnData)) / 10 ** r.pay.decimals * r.pay.usd : 0]));
+    let opened = 0;
+    v4.forEach(({ key, route: r }, i) => {
+      const at = routes.length + i * 2, depth = ok(held[at]) ? Number(BigInt(held[at]!.returnData)) : 0, sqrt = ok(held[at + 1]) ? root(held[at + 1]) : 0;
+      if (!sqrt) return;
+      opened++;
+      // What the money side would hold if the depth at today's price went on forever.
+      worth.set(r, (same(key[0], token) ? depth * sqrt : depth / sqrt) / 10 ** r.pay.decimals * r.pay.usd);
+    });
+    return { worth, opened };
+  };
+  // The tester starts with made-up ETH. It is wrapped or swapped first when the pool wants something else.
+  const fund = (pay: Money): Call[] => pay.first ?? (same(pay.address, ETH) ? [] : [{ to: WETH, value: hex(10n ** 20n), data: encodeFunctionData({ abi, functionName: "deposit" }) },
+    ...(same(pay.address, WETH) ? [] : [approve(WETH, V3.router), { to: V3.router, data: encodeFunctionData({ abi, functionName: "exactInputSingle", args: [[WETH, pay.address, pay.name === "USDC" ? 500 : 3000, me, BigInt(Math.round(usd / ethUsd * 1.5e6)) * 10n ** 12n, 0n, 0n]] }) }])]);
+  const spend = (pay: Money) => pay.amount ?? BigInt(Math.round(usd / pay.usd * 1e6)) * 10n ** BigInt(pay.decimals) / 1_000_000n;
+  const balanceOf = (token: Hex): Call => ({ to: token, data: encodeFunctionData({ abi, functionName: "balanceOf", args: [me] }) });
+
+  /** Launch pools can be paired with a stock or another token. The test buys that coin first, in the fullest pool it finds, like a person would. */
+  const reach = async (coin: Hex): Promise<Money | string> => {
+    const spots = spotsOf(coin), [seen] = await simulate([{ calls: [facts[0]!, ...spots.map((s) => s.call)].map((c, i) => i ? c : { ...c, to: coin }) }]), name = nameIn(seen![0]) ?? "another token", routes = routesIn(spots, seen!.slice(1));
+    const best = async (keys: { key: Key; other: Hex }[]) => [...(await weigh(coin, routes, known(coin, keys))).worth].filter(([, value]) => value >= usd * 2).sort((a, b) => b[1] - a[1]).slice(0, 2).map(([r]) => r);
+    let ways = await best([]);
+    if (!ways.length) { const start = await birth(ask, o.chain.pastRpcs, coin, block); ways = await best(keysIn(coin, await search(coin, start.block, start.block + 99, o.chain.nearLogs))); }
+    for (const r of ways) {
+      const calls = [...fund(r.pay), ...r.swap(me, r.pay.address, coin, spend(r.pay))], [done] = await simulate([{ calls: [...calls, balanceOf(coin)] }]), got = ok(done!.at(-1)) ? BigInt(done!.at(-1)!.returnData) : 0n;
+      if (got && done!.every((c) => c.status === "0x1")) return { address: coin, name, decimals: 0, usd: usd / Number(got), first: calls, amount: got };
+    }
+    return name;
+  };
+  const found = keysIn(token, logs), v4 = known(token, found), outOfReach: string[] = [];
+  const odd = [...new Set(found.map((f) => f.other).filter((c) => moneyOf(c) === undefined))].slice(0, 2);
+  if (odd.length) o.onStep?.("Finding the coin its pool is paired with");
+  for (const [i, m] of (await Promise.all(odd.map(reach))).entries()) {
+    if (typeof m === "string") outOfReach.push(m);
+    else v4.push(...found.filter((f) => f.other === odd[i]).map(({ key }) => ({ key, route: v4Route(key, m) })));
+  }
 
   // The fullest pools first.
-  const held = (await simulate([{ calls: [
-    ...routes.map((r) => ({ to: r.pay.address, data: encodeFunctionData({ abi, functionName: "balanceOf", args: [r.pool] }) })),
-    ...v4Routes.flatMap((r) => (["getLiquidity", "getSlot0"] as const).map((functionName) => ({ to: V4.view, data: encodeFunctionData({ abi, functionName, args: [r.pool] }) }))),
-  ] }]))[0]!;
-  const worth = new Map<Route, number>(routes.map((r, i) => [r, ok(held[i]) ? Number(BigInt(held[i]!.returnData)) / 10 ** r.pay.decimals * r.pay.usd : 0]));
-  const opened = new Set<Route>();
-  v4Routes.forEach((r, i) => {
-    const at = routes.length + i * 2, depth = ok(held[at]) ? Number(BigInt(held[at]!.returnData)) : 0, sqrt = ok(held[at + 1]) ? root(held[at + 1]) : 0;
-    if (sqrt) opened.add(r);
-    // What the money side would hold if the depth at today's price went on forever.
-    if (sqrt) worth.set(r, (same(v4[i]!.key[0], token) ? depth * sqrt : depth / sqrt) / 10 ** r.pay.decimals * r.pay.usd);
-  });
+  const { worth, opened } = await weigh(token, routes, v4);
   // An empty one is tried too: a launch pool can hold only tokens, and shows no money at its first price.
   const full = [...worth].filter(([, value]) => value >= usd * 2), best = (full.length ? full : [...worth]).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([r]) => r);
 
   o.onStep?.("Buying and selling it, without real money");
   const tries = await Promise.all(best.map(async (r): Promise<Try> => {
-    const { pay } = r, amount = BigInt(Math.round(usd / pay.usd * 1e6)) * 10n ** BigInt(pay.decimals) / 1_000_000n;
-    // The tester starts with made-up ETH. It is wrapped or swapped first when the pool wants something else.
-    const fund: Call[] = same(pay.address, ETH) ? [] : [{ to: WETH, value: hex(10n ** 20n), data: encodeFunctionData({ abi, functionName: "deposit" }) },
-      ...(same(pay.address, WETH) ? [] : [approve(WETH, V3.router), { to: V3.router, data: encodeFunctionData({ abi, functionName: "exactInputSingle", args: [[WETH, pay.address, pay.name === "USDC" ? 500 : 3000, me, BigInt(Math.round(usd / ethUsd * 1.5e6)) * 10n ** 12n, 0n, 0n]] }) }])];
-    const buy = r.swap(me, pay.address, token, amount), balance: Call = { to: token, data: encodeFunctionData({ abi, functionName: "balanceOf", args: [me] }) };
-    const [bought] = await simulate([{ calls: [...fund, ...buy, balance] }]);
-    if (bought!.slice(0, fund.length).some((c) => c.status !== "0x1")) throw new Error("The test could not get its own money ready");
+    const { pay } = r, amount = spend(pay), ready = fund(pay), buy = r.swap(me, pay.address, token, amount), balance = balanceOf(token);
+    const [bought] = await simulate([{ calls: [...ready, ...buy, balance] }]);
+    if (bought!.slice(0, ready.length).some((c) => c.status !== "0x1")) throw new Error("The test could not get its own money ready");
     const got = ok(bought!.at(-1)) ? BigInt(bought!.at(-1)!.returnData) : 0n, base = { venue: r.venue, pool: r.pool, against: pay.name };
     if (bought!.at(-2)!.status !== "0x1" || !got) return { ...base, bought: false, now: null, dayLater: null, keepsBuying: 0, keepsSelling: 0 };
     const moved = (all: Result[], who: (from: string, to: string) => boolean, coin: string) => all.flatMap((c) => c.logs ?? []).filter((l) => same(l.address, coin) && l.topics[0] === TRANSFER && l.topics.length === 3 && who(addressOf(l.topics[1]!), addressOf(l.topics[2]!))).reduce((n, l) => n + (l.data.length > 2 ? BigInt(l.data) : 0n), 0n);
     const till = r.venue === "Uniswap v4" ? V4.manager : r.pool;
     const left = moved(bought!, (from) => same(from, till), token), sell = r.swap(me, token, pay.address, got);
     const back = await Promise.all([2, 86_400].map(async (wait) => {
-      const sold = (await simulate([{ calls: [...fund, ...buy] }, { calls: sell, blockOverrides: { time: hex(clock + wait) } }]))[1]!;
+      const sold = (await simulate([{ calls: [...ready, ...buy] }, { calls: sell, blockOverrides: { time: hex(clock + wait) } }]))[1]!;
       if (sold.at(-1)!.status !== "0x1") return undefined;
       // With traceTransfers the node writes ETH movements as transfers of this address.
       const paid = moved(sold, (_, to) => same(to, me), same(pay.address, ETH) ? "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee" : pay.address);
@@ -191,7 +225,7 @@ export async function testToken(o: TokenOptions, address: string): Promise<Token
     return { ...base, bought: true, now: back[0]?.part ?? null, dayLater: back[1]?.part ?? null, keepsBuying: left > got ? 1 - Number(got) / Number(left) : 0, keepsSelling: (back[0] ?? back[1])?.keeps ?? 0 };
   }));
   tries.sort((a, b) => (b.now ?? b.dayLater ?? -1) - (a.now ?? a.dayLater ?? -1));
-  return { address: token, symbol: nameIn(first![0]), usd, tries, pools: routes.length + opened.size, fullestUsd: Math.max(0, ...worth.values()), bornAt: born.at, changeable: slots.some((s) => !/^0x0*$/.test(s)), owner: addressIn(first![2]) ?? null, block, at: clock * 1000 };
+  return { address: token, symbol: nameIn(first![0]), usd, tries, pools: routes.length + opened, fullestUsd: Math.max(0, ...worth.values()), outOfReach, bornAt: born.at, changeable: slots.some((s) => !/^0x0*$/.test(s)), owner: addressIn(first![2]) ?? null, block, at: clock * 1000 };
 }
 
 /** The block a contract first shows up in, found by halving. */
@@ -228,7 +262,9 @@ export function checkToken(t: TokenTest) {
     : back < 0.85 ? "costs a lot"
     : "comes back";
   const notes: string[] = [], thin = t.fullestUsd < t.usd * 2, days = (t.at - t.bornAt) / 86_400_000;
-  if (!top) notes.push("No pool against ETH, USDC or VIRTUAL on the exchanges aigo knows. The token may trade somewhere else.");
+  if (!top && !t.outOfReach.length) notes.push("No pool against ETH, USDC or VIRTUAL on the exchanges aigo knows. The token may trade somewhere else.");
+  if (t.outOfReach.length) notes.push(`It has a pool against ${t.outOfReach.join(" and ")}, and the test found no way to buy that first. So that pool was not tried.`);
+  if (top && !["ETH", "USDC", "VIRTUAL"].includes(top.against)) notes.push(`This pool trades against ${top.against}, not against dollars. The test buys ${top.against} first. What that step costs, and what ${top.against} itself is worth tomorrow, is not in the result.`);
   if (top && thin) notes.push(`The pools found hold about $${round(t.fullestUsd, 2)}. That is too little for a $${t.usd} purchase, whatever the token itself does. A bigger pool may exist where aigo does not look.`);
   if (top && !thin && (reading === "almost nothing comes back" || reading === "cannot be sold")) notes.push("There is money in the pool, but an ordinary wallet does not get it back this way. Some launch apps sell through a door of their own, which was not tried.");
   if (top && (top.keepsBuying > 0.0005 || top.keepsSelling > 0.0005)) notes.push(`The token itself keeps ${pct(top.keepsBuying)}% when bought and ${pct(top.keepsSelling)}% when sold.`);

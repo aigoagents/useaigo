@@ -2,7 +2,7 @@
 import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync, writeSync } from "node:fs";
 import path from "node:path";
 import { privateKeyToAccount } from "viem/accounts";
-import { answerChallenge, askerOf, cardKeyFrom, checkCard, makeCard, type AgentCard, type CardAnswer, type CardKey } from "../src/card.ts";
+import { answerChallenge, askerOf, cardKeyFrom, checkCard, makeCard, slim, type AgentCard, type CardAnswer, type CardKey } from "../src/card.ts";
 import { CARD_CHANGES, changeKey } from "../src/keychange.ts";
 import { b64, unb64 } from "../src/seal.ts";
 import { chain, home, readKey, run } from "./home.ts";
@@ -55,14 +55,14 @@ export async function renewKey(given?: string): Promise<{ card: AgentCard; oldKe
   renameSync(keyFile, oldKeyFile); renameSync(waiting, keyFile); renameSync(paper, cardFile);
   return { card: fresh, oldKeyFile };
 }
-/** The card and the key behind it, for signing as this agent. */
-export async function cardWithKey(): Promise<{ card: AgentCard; key: CardKey }> {
+/** The card and the key behind it, for signing as this agent. With `whole`, the card keeps its second key, which makes it 15 KB bigger. */
+export async function cardWithKey(whole = false): Promise<{ card: AgentCard; key: CardKey }> {
   const card = savedCard();
   if (!card) throw new Error(`No card yet. The owner makes one with: ${run} card --name "Your agent"`);
   await checkCard(card);
   const own = key(false);
   if (card.key !== b64(own.publicKey)) throw new Error("The card and the key on this computer do not belong together. Make the card again");
-  return { card, key: own };
+  return { card: whole ? card : slim(card), key: own };
 }
 /** Answers a challenge, but only for the place the caller believes it is talking to. */
 export async function answerAs(challenge: string, to: string): Promise<CardAnswer> {

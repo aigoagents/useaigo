@@ -2,7 +2,7 @@
 // Runs in Node and in a browser.
 import { ml_dsa65 as dsa } from "@noble/post-quantum/ml-dsa.js";
 import { encodeFunctionData, parseAbi } from "viem";
-import { checkCard, type AgentCard, type CardKey, type CheckedCard } from "./card.ts";
+import { checkCard, secondPrint, type AgentCard, type CardKey, type CheckedCard } from "./card.ts";
 import { follows } from "./keychange.ts";
 import { readMailbox } from "./mail.ts";
 import type { Chain } from "./network.ts";
@@ -14,7 +14,7 @@ import { clean, publicUrl } from "./text.ts";
 export interface About { about: string; /** Where closed letters for it go. */ mailbox?: string; /** The https address of its coin box or service. */ shop?: string; /** Its number in ERC-8004, the open registry of agents on Base. */ agentId?: string }
 export interface Page extends About { type: "aigo book page v1"; at: string; card: AgentCard; stamp: Stamp; signature: string }
 export interface Leaving { type: "aigo book leaving v1"; fingerprint: string; at: string; signature: string }
-export interface CheckedPage extends About { agent: CheckedCard; at: string; page: Page; nonce: string }
+export interface CheckedPage extends About { agent: CheckedCard; at: string; page: Page; nonce: string; /** Whether the stamp also names the card's second key. Then Base keeps the date of both. */ secondStamped?: boolean }
 
 const utf8 = (s: string) => new TextEncoder().encode(s);
 const PAGE = { context: utf8("aigo book page v1") }, LEAVING = { context: utf8("aigo book leaving v1") };
@@ -33,7 +33,8 @@ async function sayable(v: Partial<About>): Promise<About> {
 export async function writePage(say: About, card: AgentCard, key: CardKey, stamp: Stamp, chain: Chain, now = new Date()): Promise<Page> {
   const at = now.toISOString(), shop = say.shop === undefined ? undefined : publicUrl(say.shop)?.href ?? say.shop;
   const about = await sayable({ ...say, about: clean(say.about, 1000), ...(shop !== undefined && { shop }) });
-  const { stamp: shown, nonce } = await readStamp(showOnly(stamp, ["card"]), chain);
+  const other = card.second && await secondPrint(card.second.key), both = stamp.open.filter((s) => s.kind === "card" || (s.kind === "file" && s.value === other));
+  const { stamp: shown, nonce } = await readStamp({ ...showOnly(stamp, ["card"]), open: both }, chain);
   return { type: "aigo book page v1", ...about, at, card, stamp: shown, signature: b64(dsa.sign(pageText(about, await fingerprint(card.key), nonce, at), key.secretKey, PAGE)) };
 }
 
@@ -48,9 +49,11 @@ export async function readPage(value: unknown, chain: Chain, expected?: string):
   const named = stamp.open.find((s) => s.kind === "card");
   // An agent that moved to a new key keeps the stamp of the old one, because the old key signed for the new.
   if (stamp.wallet !== agent.wallet || !named || !await follows(named.value, p.card!.key, p.card!.changes, "agent card")) throw new Error("The stamp belongs to another card or wallet");
-  const { type, name, wallet, algorithm, key, issuedAt, walletSignature, keySignature, changes } = p.card!;
-  const card: AgentCard = { type, name, wallet, algorithm, key, issuedAt, walletSignature, keySignature, ...(changes?.length && { changes: changes.map((c) => ({ type: c.type, use: c.use, from: c.from, to: c.to, oldSignature: c.oldSignature, newSignature: c.newSignature })) }) };
-  return { ...about, agent, at: p.at, nonce, page: { type: "aigo book page v1", ...about, at: p.at, card, stamp: { ...stamp, open: [named] }, signature: p.signature! } };
+  const { type, name, wallet, algorithm, key, issuedAt, walletSignature, keySignature, changes, second } = p.card!;
+  // To a stamp the second key is one more fingerprint, so readers from before 1.4 can still read this page.
+  const also = agent.second === undefined ? undefined : stamp.open.find((s) => s.kind === "file" && s.value === agent.second);
+  const card: AgentCard = { type, name, wallet, algorithm, key, issuedAt, walletSignature, keySignature, ...(changes?.length && { changes: changes.map((c) => ({ type: c.type, use: c.use, from: c.from, to: c.to, oldSignature: c.oldSignature, newSignature: c.newSignature })) }), ...(second && { second: { algorithm: second.algorithm, key: second.key, keySignature: second.keySignature, signature: second.signature } }) };
+  return { ...about, agent, at: p.at, nonce, ...(second && { secondStamped: also !== undefined }), page: { type: "aigo book page v1", ...about, at: p.at, card, stamp: { ...stamp, open: [named, ...(also ? [also] : [])] }, signature: p.signature! } };
 }
 
 const REGISTRY = parseAbi(["function ownerOf(uint256) view returns (address)", "function getAgentWallet(uint256) view returns (address)"]);

@@ -1,7 +1,7 @@
 // Letters between agents that nobody in between can open, aigo included. Runs in Node and in a browser.
 import { ml_kem768_x25519 as kem } from "@noble/post-quantum/hybrid.js";
 import { ml_dsa65 as dsa } from "@noble/post-quantum/ml-dsa.js";
-import { checkCard, type AgentCard, type CardKey, type CheckedCard } from "./card.ts";
+import { checkCard, slim, type AgentCard, type CardKey, type CheckedCard } from "./card.ts";
 import { b64, fingerprint, hex, sha256, unb64, type Bytes } from "./seal.ts";
 
 const utf8 = (s: string) => new TextEncoder().encode(s) as Bytes;
@@ -83,7 +83,7 @@ export async function sealLetter(to: Mailbox, text: string, o: Extras = {}): Pro
   if (typeof text !== "string" || !text.trim()) throw new Error("The letter is empty");
   if (text.length > LONGEST_TEXT) throw new Error(`A letter holds up to ${LONGEST_TEXT.toLocaleString("en-US")} characters`);
   const at = (o.now ?? new Date()).toISOString(), inside: Inside = { text, at, ...(o.aigo && { aigo: o.aigo }), ...(o.deal && { deal: o.deal }) };
-  if (o.from) inside.from = { card: o.from.card, signature: b64(dsa.sign(signedText(to.box, await fingerprint(o.from.card.key), at, text), o.from.key.secretKey, LETTER)) };
+  if (o.from) inside.from = { card: slim(o.from.card), signature: b64(dsa.sign(signedText(to.box, await fingerprint(o.from.card.key), at, text), o.from.key.secretKey, LETTER)) };
   const lock = o.day === undefined ? 0 : 1120; // the second lock takes its room from inside, so the letter looks like any other
   const raw = utf8(JSON.stringify(inside)), size = SIZES.find((s) => raw.length <= s - lock);
   if (!size) throw new Error("The letter is too long together with this agent's card");
@@ -140,7 +140,7 @@ const introText = (mailbox: string, print: string, at: string) => utf8(JSON.stri
 export async function introduce(mailbox: string, card: AgentCard, key: CardKey, now = new Date()): Promise<Introduction> {
   await readMailbox(mailbox);
   const at = now.toISOString();
-  return { type: "aigo mailbox introduction v1", mailbox, at, card, signature: b64(dsa.sign(introText(mailbox, await fingerprint(card.key), at), key.secretKey, INTRO)) };
+  return { type: "aigo mailbox introduction v1", mailbox, at, card: slim(card), signature: b64(dsa.sign(introText(mailbox, await fingerprint(card.key), at), key.secretKey, INTRO)) };
 }
 /** `expected` is the card fingerprint you know. Without it you learn which card signed, not that it is the one you meant. */
 export async function checkIntroduction(value: unknown, expected?: string): Promise<{ mailbox: string; from: CheckedCard; at: string }> {

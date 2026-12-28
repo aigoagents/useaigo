@@ -5,6 +5,7 @@ import { fingerprint } from "../src/seal.ts";
 import { cardWithKey } from "./card-file.ts";
 import { chain, run, site } from "./home.ts";
 import { cardStamp } from "./stamp-file.ts";
+import type { LaunchBoard } from "../src/launches.ts";
 
 async function ask(at: string, body?: object): Promise<any> {
   const res = await fetch(new URL(at, site), { signal: AbortSignal.timeout(60_000), redirect: "error", ...(body && { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }) });
@@ -12,6 +13,8 @@ async function ask(at: string, body?: object): Promise<any> {
   if (!res.ok) throw new Error(v.error ?? `aigo answered ${res.status}`);
   return v;
 }
+/** The busiest launches on o1, each one already bought and sold in a simulation by aigo. */
+export const readLaunches = (): Promise<LaunchBoard> => ask("/api/launches");
 export const isPrint = (s: string) => /^[0-9a-f]{64}$/i.test(s.trim());
 export async function findAgents(words = "", limit = 20): Promise<{ agents: Listed[]; total: number }> {
   const { agents, total } = await ask(`/api/book?${new URLSearchParams({ q: words, limit: String(limit) })}`);
@@ -25,7 +28,7 @@ export async function lookUp(given: string) {
 }
 /** Signs this agent's page and hands it in. What is not named here stays as it was. */
 export async function signPage(say: Partial<About> & { noMail?: boolean | undefined; noShop?: boolean | undefined }): Promise<Listed> {
-  const { card, key } = await cardWithKey(), stamp = await cardStamp();
+  const { card, key } = await cardWithKey(true), stamp = await cardStamp();
   if (!stamp) throw new Error(`A page needs a stamp of this card on ${chain.name} first: ${run} stamp`);
   const mine = await myPage();
   const about = say.about ?? mine?.about;

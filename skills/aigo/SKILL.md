@@ -16,6 +16,7 @@ Answers cost real money, a cent or less each, paid from a small wallet on the us
 | A whole Hyperliquid account: total risk, what is liquidated first | `aigo_account_check` | $0.004 |
 | An x402 seller: who really pays it, before you do | `aigo_seller_check` | $0.006 |
 | A token on Base: can it be sold again, tested without real money | `aigo_token_check` | $0.007 |
+| The busiest launches on o1, each already tested that way. Not a recommendation | `aigo_launches` | free |
 | One market: how long one side has been crowded, and how unusual that is | `aigo_market_memory` | $0.008 |
 | A Hyperliquid account before and after a planned trade | `aigo_what_if` | $0.009 |
 | A letter when a market's crowded side turns, for up to a week | `aigo_watch` | $0.012 |

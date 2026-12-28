@@ -7,6 +7,7 @@ import type { createBuyer } from "../src/buyer.ts";
 import { follows } from "../src/keychange.ts";
 import { checkStamp, findStamp, newStamp, type Said, type Stamp } from "../src/stamp.ts";
 import { fingerprint } from "../src/seal.ts";
+import { secondPrint } from "../src/card.ts";
 import { savedCard } from "./card-file.ts";
 import { chain, home, readKey, run } from "./home.ts";
 import { checkRecord } from "./record-check.ts";
@@ -30,13 +31,23 @@ function save(list: Kept[]) {
 }
 /** Stamps whose payment is known, newest first. */
 export const myStamps = (): Stamp[] => all().filter((k) => k.stamp.transaction).map((k) => k.stamp).reverse();
-/** The oldest stamp that stands behind this agent's card, also through a change of key. */
+/** The oldest stamp that stands behind this agent's card, also through a change of key. One that names its second key too comes first. */
 export async function cardStamp(): Promise<Stamp | undefined> {
   const card = savedCard();
   if (!card) return undefined;
-  for (const s of myStamps().reverse()) {
+  const other = card.second && await secondPrint(card.second.key), names = (s: Stamp) => s.open.some((o) => o.value === other), mine = myStamps().reverse();
+  for (const s of [...mine.filter(names), ...mine.filter((s) => !names(s))]) {
     const v = s.open.find((o) => o.kind === "card");
     if (v && s.wallet === card.wallet && await follows(v.value, card.key, card.changes, "agent card")) return s;
+  }
+  return undefined;
+}
+/** The newest stamp of this kind, opened for that alone. The card takes its second key along, and a file goes without either. */
+export async function shareStamp(kind: Said["kind"]): Promise<Stamp | undefined> {
+  const own = savedCard()?.second, other = own && await secondPrint(own.key);
+  for (const s of myStamps()) {
+    const named = s.open.filter((o) => o.kind === kind && o.value !== other).slice(-1); // the owner's file is always the last one
+    if (named.length) return { ...s, open: kind === "card" ? [...named, ...s.open.filter((o) => o.value === other)] : named };
   }
   return undefined;
 }
@@ -60,7 +71,7 @@ export async function hashFile(file: string): Promise<string> {
 /** The card and Guard's record on this computer, if there are any, and a file if one is named. */
 export async function thingsToStamp(file?: string, given?: string): Promise<Said[]> {
   const said: Said[] = [], card = savedCard(), key = readKey(given), text = read(recordFile);
-  if (card && key && privateKeyToAccount(key).address.toLowerCase() === card.wallet) said.push({ kind: "card", value: await fingerprint(card.key) });
+  if (card && key && privateKeyToAccount(key).address.toLowerCase() === card.wallet) said.push({ kind: "card", value: await fingerprint(card.key) }, ...(card.second ? [{ kind: "file" as const, value: await secondPrint(card.second.key) }] : []));
   if (text?.trim()) {
     const r = await checkRecord(text);
     if (r.problem) throw new Error(`Guard's record cannot be trusted, so it is not stamped. ${r.problem}`);

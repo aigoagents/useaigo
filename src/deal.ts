@@ -2,7 +2,7 @@
 // post-quantum keys. The money goes from wallet to wallet. The payment carries the deal's own number, and USDC takes each number once,
 // so one deal cannot be paid twice. aigo is no party to it, holds no money and settles no quarrel. Runs in Node and in a browser.
 import { ml_dsa65 as dsa } from "@noble/post-quantum/ml-dsa.js";
-import { checkCard, type AgentCard, type CardKey, type CheckedCard } from "./card.ts";
+import { checkCard, slim, type AgentCard, type CardKey, type CheckedCard } from "./card.ts";
 import type { Chain } from "./network.ts";
 import { b64, fingerprint, hex, sha256, unb64, type Bytes } from "./seal.ts";
 import { carriedPayment, type Ask } from "./stamp.ts";
@@ -68,14 +68,14 @@ export async function offerDeal(o: Offering, card: AgentCard, key: CardKey, chai
     network: chain.network, buyer, buyerWallet: card.wallet, seller: o.seller, sellerWallet: o.sellerWallet.toLowerCase(), work: await workOf(text, salt), units: String(o.units), pays: o.pays,
     offeredAt: now.toISOString(), answerBy: new Date(now.getTime() + ANSWER_DAYS * DAY).toISOString(), deliverBy: new Date(now.getTime() + o.days * DAY).toISOString(),
   };
-  return { type: "aigo deal v1", terms, words: { text, salt: b64(salt) }, buyer: card, offered: b64(dsa.sign(utf8(await numberOf(terms)), key.secretKey, OFFER)) };
+  return { type: "aigo deal v1", terms, words: { text, salt: b64(salt) }, buyer: slim(card), offered: b64(dsa.sign(utf8(await numberOf(terms)), key.secretKey, OFFER)) };
 }
 export async function agreeTo(d: Deal, card: AgentCard, key: CardKey, now = new Date()): Promise<Deal> {
   const at = now.toISOString();
   if (d.agreed) throw new Error("This deal has been agreed to already");
   if (await fingerprint(card.key) !== d.terms.seller || card.wallet !== d.terms.sellerWallet) throw new Error("This offer is for another card or another wallet than the ones on this computer");
   if (at > d.terms.answerBy) throw new Error("This offer has run out. Ask for a new one");
-  return { ...d, seller: card, agreed: { at, signature: b64(dsa.sign(agreeText(await numberOf(d.terms), at), key.secretKey, AGREE)) } };
+  return { ...d, seller: slim(card), agreed: { at, signature: b64(dsa.sign(agreeText(await numberOf(d.terms), at), key.secretKey, AGREE)) } };
 }
 export async function deliver(d: Deal, content: Uint8Array, card: AgentCard, key: CardKey, now = new Date()): Promise<Deal> {
   if (!d.agreed) throw new Error("Nobody has agreed to this deal yet");

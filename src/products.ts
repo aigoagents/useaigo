@@ -156,7 +156,7 @@ const SOLD: SellerRecord = {
 };
 /** $AIGO, so the example holds aigo's own token to the same test. The numbers have its shape on 2026-12-24. */
 const BOUGHT: TokenTest = {
-  address: "0x9d5e07464395e0fb23a117defb2af3eba61cb601", symbol: "AIGO", usd: 50, pools: 3, fullestUsd: 6223.3, bornAt: Date.UTC(2026, 11, 23, 5, 43, 21), changeable: false, owner: null, block: 74_423_292, at: Date.UTC(2026, 11, 24, 1, 0),
+  address: "0x9d5e07464395e0fb23a117defb2af3eba61cb601", symbol: "AIGO", usd: 50, pools: 3, fullestUsd: 6223.3, outOfReach: [], bornAt: Date.UTC(2026, 11, 23, 5, 43, 21), changeable: false, owner: null, block: 74_423_292, at: Date.UTC(2026, 11, 24, 1, 0),
   tries: [{ venue: "Uniswap v4", against: "ETH", pool: "0xf2a736c03c2704b33d84a126f4c98ac62f24e270fb0cabaeace27e8dac95f71f", bought: true, now: 0.9409, dayLater: 0.9409, keepsBuying: 0, keepsSelling: 0 }],
 };
 const answer = (p: Pick<Product, "id">, data: object) => ({ product: p.id, asOf: "2026-12-23T12:00:00.000Z", ...data, notice: "Market information only, not financial advice." });

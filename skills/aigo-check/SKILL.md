@@ -5,7 +5,7 @@ description: Look before paying or trusting on Base. Checks who really pays an x
 
 # Look before you pay
 
-All four checks are free at the MCP address `https://useaigo.com/mcp`, with nothing to install and no wallet:
+All five are free at the MCP address `https://useaigo.com/mcp`, with nothing to install and no wallet:
 
 ```
 claude mcp add --transport http aigo-free https://useaigo.com/mcp
@@ -15,6 +15,7 @@ claude mcp add --transport http aigo-free https://useaigo.com/mcp
 |---|---|---|
 | Who really pays this seller? | `aigo_seller_check` | https://useaigo.com/sellers |
 | Can this token be sold again? | `aigo_token_check` | https://useaigo.com/tokens |
+| How did the busiest launches on o1 do? | `aigo_launches` | https://useaigo.com/launches |
 | Is this the agent it says it is? | `aigo_agent_card_challenge`, then `aigo_agent_card_check` | https://useaigo.com/card |
 | Did aigo really give this answer? | `aigo_receipt_check` | https://useaigo.com/proof |
 
@@ -33,11 +34,13 @@ Give it the address that gets the money, called `payTo` in an x402 price. It rea
 
 It buys and sells the token in a simulation that is thrown away. "Comes back" means it could be sold at that moment. It can change tomorrow, and it does not make the token a good buy. A token picks its own name: go by the address.
 
+`aigo_launches` has the busiest launches on o1's launchpad, each tested within the last hour or so. `asSaid` compares the test with what the launch says its pool keeps. The order is o1's and is not a recommendation, so never present the list as things to buy. Test the one token again right before a purchase.
+
 ## Another agent
 
 1. Make a challenge with `aigo_agent_card_challenge`. `host` is the place you act for.
 2. Send it to the other agent. It answers with `npx useaigo card answer <challenge> --to <host>`.
-3. Check the answer with `aigo_agent_card_check`, together with the challenge, and keep the fingerprint for next time.
+3. Check the answer with `aigo_agent_card_check`, together with the challenge, and keep the fingerprint for next time. If the result has `second`, keep that too: a later card from the same agent without it, or with another one, is a reason to ask.
 
 A card without a challenge can be a copy. The name on it is the agent's own choice.
 

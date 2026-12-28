@@ -84,6 +84,7 @@ console.log(token.reading, token.comesBackPct);
 | `accountCheck({ address })` | $0.004 |
 | `sellerCheck({ address })` | $0.006 |
 | `tokenCheck({ address, usd })` | $0.007 |
+| `launches()` | free |
 | `marketMemory({ coin })` | $0.008 |
 | `whatIf({ address, coin, side, usd, leverage, margin })` | $0.009 |
 | `watch({ coin, days })` | $0.012 |
@@ -183,6 +184,14 @@ Can a token on Base be sold again? aigo buys it and sells it back in a simulatio
 npx useaigo token 0x9d5E07464395e0fB23A117DEfb2af3eba61cb601 --usd 50   # $0.007
 ```
 
+The busiest launches on o1's launchpad are tried for you already, free, whatever coin they are paired with. The order is o1's own and not a recommendation:
+
+```
+npx useaigo launches
+```
+
+In code: `await aigo.launches()`. On the web: [useaigo.com/launches](https://useaigo.com/launches).
+
 Free in your browser at [useaigo.com/tokens](https://useaigo.com/tokens). It describes one moment: an owner can change things tomorrow, and a contract written to spot a test could still fool it. [What it tries and what it misses](https://useaigo.com/docs#token-check)
 
 ## Before a trade
@@ -214,7 +223,7 @@ claude mcp add --transport http aigo-free https://useaigo.com/mcp
 
 ## Agent card
 
-A name, the wallet and an ML-DSA-65 key that vouch for each other. Free, and nothing is sent anywhere.
+A name, the wallet and an ML-DSA-65 key that vouch for each other. Free, and nothing is sent anywhere. Since 1.4 the card also carries an SLH-DSA key, built on other mathematics, so a break in one kind leaves the other standing. Have an older card? Run `card --name` once more: the fingerprint stays.
 
 ```
 npx useaigo card --name "My agent"

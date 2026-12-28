@@ -6,7 +6,7 @@ import path from "node:path";
 import { describe, test } from "node:test";
 import { build } from "esbuild";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { answerChallenge, cardKeyFrom, checkAnswer, checkCard, makeCard, newChallenge, type AgentCard } from "../src/card.ts";
+import { answerChallenge, cardKeyFrom, checkAnswer, checkCard, makeCard, newChallenge, secondPrint, slim, type AgentCard } from "../src/card.ts";
 import { b64, fingerprint } from "../src/seal.ts";
 
 const wallet = privateKeyToAccount(generatePrivateKey()), other = privateKeyToAccount(generatePrivateKey());
@@ -16,7 +16,16 @@ describe("agent card", () => {
   test("a good card gives back exactly what was signed, also after a trip through JSON", async () => {
     const card = await makeCard("Harbour watch", wallet, key), print = await fingerprint(b64(key.publicKey));
     const c = await checkCard(JSON.parse(JSON.stringify({ ...card, verified: true, note: "trust me" })), print);
-    assert.deepEqual(c, { name: "Harbour watch", wallet: wallet.address.toLowerCase(), fingerprint: print, issuedAt: card.issuedAt });
+    assert.deepEqual(c, { name: "Harbour watch", wallet: wallet.address.toLowerCase(), fingerprint: print, issuedAt: card.issuedAt, second: await secondPrint(card.second!.key) });
+  });
+  test("the second key stands or falls with the card, and grows from the same seed", async () => {
+    const from = seed(), a = await makeCard("Harbour watch", wallet, cardKeyFrom(from)), b = await makeCard("New name", other, cardKeyFrom(from)), foreign = await makeCard("Harbour watch", other, thief);
+    assert.equal(a.second!.key, b.second!.key); assert.notEqual(a.second!.key, foreign.second!.key);
+    // Signed by the first key, but over another card; a stranger's key; and each part broken on its own.
+    for (const second of [b.second!, foreign.second!, { ...a.second!, key: foreign.second!.key }, { ...a.second!, signature: foreign.second!.signature }, { ...a.second!, keySignature: foreign.second!.keySignature }, { ...a.second!, algorithm: "none" }, null, {}, "yes"])
+      await assert.rejects(checkCard({ ...a, second }), /second key/);
+    // Without it the card is one from before 1.4: good, and the result says nothing about a second key.
+    const old = await checkCard(slim(a)); assert.equal(old.second, undefined); assert.equal(old.fingerprint, (await checkCard(a)).fingerprint);
   });
   test("every changed part is noticed", async () => {
     const card = await makeCard("Harbour watch", wallet, key), foreign = await makeCard("Harbour watch", other, thief);
@@ -70,7 +79,7 @@ test("the program keeps one key, answers only the right place, and never prints 
   // Moving to a new key: the old one signs, is kept, and whoever knew it can follow, up to three moves back.
   const card = path.join(dir, "agent-card.json"), read = () => JSON.parse(readFileSync(card, "utf8")) as AgentCard, moving = path.join(dir, "agent-key.json"), start = readFileSync(moving, "utf8"), prints = [print(first.out)!];
   for (let i = 0; i < 4; i++) { const r = await go("card", "renew"); assert.equal(r.code, 0, r.out); assert.ok(!r.out.includes(JSON.parse(readFileSync(moving, "utf8")).seed)); prints.push((await checkCard(read())).fingerprint); }
-  assert.equal(new Set(prints).size, 5); assert.ok(readFileSync(card).length < 60_000);
+  assert.equal(new Set(prints).size, 5); assert.ok(readFileSync(card).length < 80_000);
   assert.equal((await checkCard(read(), prints[1])).movedFrom, prints[1]); await assert.rejects(checkCard(read(), prints[0]), /different key/);
   const kept = readdirSync(dir).filter((f) => f.startsWith("agent-key-until-")).sort(); assert.equal(kept.length, 4); assert.equal(readFileSync(path.join(dir, kept[0]!), "utf8"), start);
   assert.match((await go("card", "check", card, "--key", prints[3]!)).out, /moved to a new key/);
