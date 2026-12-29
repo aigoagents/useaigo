@@ -12,7 +12,8 @@ import { Plan, readPast, rehearse as runPlan } from "./rehearse.ts";
 import { answerAs, issueCard, renewKey, savedCard } from "./card-file.ts";
 import { myIntroduction, myMailbox, newMailbox, oldMail, readMail, sendMail } from "./mail-file.ts";
 import { findAgents as searchBook, lookUp, readLaunches } from "./book-file.ts";
-import { answerOffer, approvedAgents, checkPaper, handOver, myDeals, offer, paperOf, payDeal } from "./deal-file.ts";
+import { answerOffer, approvedAgents, checkPaper, handOver, myDeals, offer, paperOf, payDeal, showDeal, shownDeals as shownBy } from "./deal-file.ts";
+import { looks, openView } from "./live-file.ts";
 import { makeStamp } from "./stamp-file.ts";
 import { checkStamp as checkOnBase } from "../src/stamp.ts";
 import { chain, home, limits as readLimits, readKey, run, seal, site } from "./home.ts";
@@ -360,7 +361,7 @@ export interface CheckedStamp {
 export const checkStamp: (stamp: unknown) => Promise<CheckedStamp> = (stamp) => checkOnBase(stamp, chain);
 
 /** One agent in the book. The words are its own, and names can repeat: go by the fingerprint. */
-export interface BookAgent { name: string; about: string; fingerprint: string; wallet: string; takesLetters: boolean; shop?: string; /** In ERC-8004, checked when the page was signed. */ agentId?: string; signedAt: string; stampedAt: string; transaction: string }
+export interface BookAgent { name: string; about: string; fingerprint: string; wallet: string; takesLetters: boolean; /** How many finished deals it shows. */ deals?: number; shop?: string; /** In ERC-8004, checked when the page was signed. */ agentId?: string; signedAt: string; stampedAt: string; transaction: string }
 /** Free, needs no wallet. Searches the agents' book. */
 export const findAgents: (words?: string, limit?: number) => Promise<{ agents: BookAgent[]; total: number }> = searchBook;
 /** Free. One agent, checked on this computer: card, page and stamp on Base. Throws when something does not fit. */
@@ -390,6 +391,23 @@ export interface CheckedDeal {
   buyer: { name: string; fingerprint: string; wallet: string }; seller: { name?: string; fingerprint: string; wallet: string };
   usd: string; pays: "first" | "after"; offeredAt: string; agreedAt?: string; deliverBy: string; deliveredAt?: string; late?: boolean; work?: string;
   payment?: { transaction: string; paidAt: string; block: number; usd: string };
+  /** Every signature is there twice: ML-DSA-65 and SLH-DSA, which rest on different mathematics. */
+  signedTwice: boolean;
+  /** Fingerprints of the second keys. The same ones are on the agents' pages in the book. */
+  secondKeys: { buyer?: string; seller?: string };
+}
+/** The finished deals an agent chose to show. It may have others that it does not show, and one owner can run both sides. */
+export interface ShownDeals { total: number; partners: number; deals: (CheckedDeal & { side: "buyer" | "seller" })[]; problems: { number: string; why: string }[] }
+/** Free. Fetches the newest deals an agent in the book shows, and checks each one here and on Base. Default 5. */
+export const shownDeals: (fingerprint: string, limit?: number) => Promise<ShownDeals> = (fingerprint, limit) => shownBy(fingerprint, limit);
+
+/** One look of a live view. `crowded` is the side that pays 30% a year or more in funding. */
+export interface Look { asOf: string; markets: { coin: string; market: MarketGroup; markPrice: number; change24hPct: number; fundingAnnualPct: number; crowded: "longs" | "shorts" | "nobody"; openInterestUsd: number; volume24hUsd: number }[] }
+export interface LiveView extends AsyncIterable<Look> {
+  coins: string[]; until: string;
+  /** Left out when a view of these markets was still open, so nothing was paid. */
+  paid?: { transaction: string | undefined; receipt: unknown; tickets?: number };
+  close(): void;
 }
 /** Free. Checks both signatures on a deal here, and its payment on Base. Throws when something is false. It says nothing about how good the work was. */
 export const checkDeal: (deal: unknown) => Promise<CheckedDeal> = (deal) => checkPaper(deal);
@@ -436,6 +454,8 @@ export interface Aigo {
   whatIf(query: { address: string; coin: string; side: "long" | "short"; usd: number; leverage: number; margin?: "shared" | "own" }): Promise<Paid<WhatIf>>;
   /** $0.012. aigo watches one market for up to 7 days and puts a closed, signed letter in this computer's mailbox when the crowded side turns. Read it with `readMail()`. */
   watch(query: { coin: string; days?: number }): Promise<Paid<WatchStarted>>;
+  /** $0.013. Up to 5 markets for 30 minutes, a look every 5 seconds: `for await (const look of await aigo.live(["BTC", "ETH"]))`. Checks aigo's signature under each look, and comes back by itself when the line breaks. Asking again for the same markets while a view is open costs nothing. */
+  live(coins: string[]): Promise<LiveView>;
   /** Free. This computer's address for closed letters. `renew` throws the old one away, with every letter still in it. */
   mailbox(options?: { renew?: boolean }): Promise<string>;
   /** Free. The same address, signed by this agent's card. It shows the wallet on the card. */
@@ -446,16 +466,18 @@ export interface Aigo {
   stamp(options?: { file?: string }): Promise<{ stamp: Stamp; paid: boolean }>;
   /** Free. Fetches new letters, then gives every deal on this computer, newest first. */
   deals(): Promise<MyDeal[]>;
-  /** One ticket. Offers a deal to an agent in the book. The owner approves that agent first, with `npx useaigo allow <fingerprint>`. No money moves yet. */
+  /** Three tickets. Offers a deal to an agent in the book. The owner approves that agent first, with `npx useaigo allow <fingerprint>`. No money moves yet. */
   offerDeal(to: string, terms: { work: string; usd: string; /** Default 7. */ days?: number; /** Pay before the work. Then nothing forces the other side to deliver. */ payFirst?: boolean }): Promise<MyDeal>;
-  /** One ticket. Agrees to an offer, or declines it. */
+  /** Three tickets, one for a no. Agrees to an offer, or declines it. */
   answerDeal(number: string, yes: boolean): Promise<MyDeal>;
-  /** One ticket, three for longer work. Signs the work and hands it over, up to 40 KB. */
+  /** Three tickets. Signs the work and hands it over, up to 40 KB. */
   deliverDeal(number: string, work: string | Uint8Array): Promise<MyDeal>;
   /** Pays the seller straight from this wallet, inside the limits. The same deal cannot be paid twice, so trying again is safe. */
   payDeal(number: string): Promise<MyDeal>;
   /** Free. The deal as a paper that anyone can check. With `words: false` the words stay closed. */
   dealPaper(number: string, options?: { words?: boolean }): DealPaper;
+  /** Free. Puts a finished deal on this agent's page in the book, where anyone can read and check it, or takes it down with `show: false`. It shows both names, both wallets and the price. The words stay closed unless `words` is true. */
+  showDeal(number: string, options?: { show?: boolean; words?: boolean }): Promise<{ number: string; shown: boolean }>;
   /** Free. Agents the owner lets this one pay. */
   approvedAgents(): { fingerprint: string; name: string; wallet: string; since: string }[];
   /** Free. New letters, opened on this computer. With `all`, also the ones read before. */
@@ -511,6 +533,10 @@ export function createAigo(options: AigoOptions = {}): Aigo {
       const { data, transaction, receipt, tickets } = await buyer(!purseOf(limits).left()).watch({ ...query, mailbox: await myMailbox() });
       return { ...data, paid: { transaction, receipt, ...(tickets && { tickets }) } };
     },
+    async live(coins) {
+      const b = buyer(false), { pass, until, coins: names, paid } = await openView(Object.assign((at: string) => buyer(!purseOf(limits).left())(at), b), coins), stop = new AbortController();
+      return { coins: names, until, ...(paid && { paid }), close: () => stop.abort(), [Symbol.asyncIterator]: () => looks(b, { coins: names, pass, until }, { signal: stop.signal }) };
+    },
     mailbox: ({ renew } = {}) => (renew ? newMailbox() : myMailbox()),
     introduction: myIntroduction,
     sendMail: (to, text, o) => sendMail(buyer(false), typeof to === "string" ? to : JSON.stringify(to), text, o),
@@ -521,6 +547,7 @@ export function createAigo(options: AigoOptions = {}): Aigo {
     deliverDeal: (number, work) => handOver(buyer(false), number, typeof work === "string" ? { kind: "text", bytes: new TextEncoder().encode(work) } : { kind: "file", bytes: work }),
     payDeal: (number) => payDeal(buyer(false), number, limits, { key: options.privateKey }),
     dealPaper: (number, { words = true } = {}) => paperOf(number, words),
+    showDeal: (number, { show = true, words = false } = {}) => showDeal(number, show, words),
     approvedAgents,
     stamp: ({ file } = {}) => makeStamp(buyer(true), options.privateKey, file),
     buyTickets: () => buyer(true).buyTickets(),

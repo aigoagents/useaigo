@@ -2,7 +2,7 @@
 // post-quantum keys. The money goes from wallet to wallet. The payment carries the deal's own number, and USDC takes each number once,
 // so one deal cannot be paid twice. aigo is no party to it, holds no money and settles no quarrel. Runs in Node and in a browser.
 import { ml_dsa65 as dsa } from "@noble/post-quantum/ml-dsa.js";
-import { checkCard, slim, type AgentCard, type CardKey, type CheckedCard } from "./card.ts";
+import { checkCard, checkSecond, signSecond, slim, type AgentCard, type CardKey, type CheckedCard, type SecondSeal } from "./card.ts";
 import type { Chain } from "./network.ts";
 import { b64, fingerprint, hex, sha256, unb64, type Bytes } from "./seal.ts";
 import { carriedPayment, type Ask } from "./stamp.ts";
@@ -25,9 +25,10 @@ export interface Deal {
   terms: Terms;
   /** Left out in a copy that keeps them closed. */
   words?: { text: string; salt: string };
-  buyer: AgentCard; offered: string;
-  seller?: AgentCard; agreed?: { at: string; signature: string };
-  delivered?: { at: string; hash: string; bytes: number; signature: string };
+  /** `second` in each step is the same words signed again with SLH-DSA, which rests on hashes. Deals from before 1.5 have none. */
+  buyer: AgentCard; offered: string; second?: SecondSeal;
+  seller?: AgentCard; agreed?: { at: string; signature: string; second?: SecondSeal };
+  delivered?: { at: string; hash: string; bytes: number; signature: string; second?: SecondSeal };
   payment?: { transaction: string };
 }
 /** What travels in a letter: one step of a deal. */
@@ -39,6 +40,9 @@ export type Step =
   | { step: "pay"; number: string; payment: NonNullable<Deal["payment"]> };
 
 export const LONGEST_WORK = 4_000, LARGEST_DELIVERY = 40_000, ANSWER_DAYS = 3, MOST_DAYS = 60;
+/** Work above this size fills its letter, so it goes out with the first signature alone. */
+const ROOM_FOR_SECOND = 32_000;
+const AGAIN = { offer: "aigo deal offer v1 second", agree: "aigo deal agree v1 second", deliver: "aigo deal deliver v1 second" };
 const DAY = 86_400_000;
 const utf8 = (s: string) => new TextEncoder().encode(s) as Bytes;
 const join = (...parts: Uint8Array[]) => { const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let at = 0; for (const p of parts) { out.set(p, at); at += p.length; } return out; };
@@ -68,14 +72,16 @@ export async function offerDeal(o: Offering, card: AgentCard, key: CardKey, chai
     network: chain.network, buyer, buyerWallet: card.wallet, seller: o.seller, sellerWallet: o.sellerWallet.toLowerCase(), work: await workOf(text, salt), units: String(o.units), pays: o.pays,
     offeredAt: now.toISOString(), answerBy: new Date(now.getTime() + ANSWER_DAYS * DAY).toISOString(), deliverBy: new Date(now.getTime() + o.days * DAY).toISOString(),
   };
-  return { type: "aigo deal v1", terms, words: { text, salt: b64(salt) }, buyer: slim(card), offered: b64(dsa.sign(utf8(await numberOf(terms)), key.secretKey, OFFER)) };
+  const signs = utf8(await numberOf(terms)), second = await signSecond(signs, key, AGAIN.offer);
+  return { type: "aigo deal v1", terms, words: { text, salt: b64(salt) }, buyer: slim(card), offered: b64(dsa.sign(signs, key.secretKey, OFFER)), ...(second && { second }) };
 }
 export async function agreeTo(d: Deal, card: AgentCard, key: CardKey, now = new Date()): Promise<Deal> {
   const at = now.toISOString();
   if (d.agreed) throw new Error("This deal has been agreed to already");
   if (await fingerprint(card.key) !== d.terms.seller || card.wallet !== d.terms.sellerWallet) throw new Error("This offer is for another card or another wallet than the ones on this computer");
   if (at > d.terms.answerBy) throw new Error("This offer has run out. Ask for a new one");
-  return { ...d, seller: slim(card), agreed: { at, signature: b64(dsa.sign(agreeText(await numberOf(d.terms), at), key.secretKey, AGREE)) } };
+  const signs = agreeText(await numberOf(d.terms), at), second = await signSecond(signs, key, AGAIN.agree);
+  return { ...d, seller: slim(card), agreed: { at, signature: b64(dsa.sign(signs, key.secretKey, AGREE)), ...(second && { second }) } };
 }
 export async function deliver(d: Deal, content: Uint8Array, card: AgentCard, key: CardKey, now = new Date()): Promise<Deal> {
   if (!d.agreed) throw new Error("Nobody has agreed to this deal yet");
@@ -83,7 +89,8 @@ export async function deliver(d: Deal, content: Uint8Array, card: AgentCard, key
   if (await fingerprint(card.key) !== d.terms.seller) throw new Error("This deal was signed with another key than the one on this computer now");
   if (!content.length) throw new Error("There is nothing to hand over");
   const v = { at: now.toISOString(), hash: hex(await sha256(content as Bytes)), bytes: content.length };
-  return { ...d, delivered: { ...v, signature: b64(dsa.sign(deliverText(await numberOf(d.terms), v), key.secretKey, DELIVER)) } };
+  const signs = deliverText(await numberOf(d.terms), v), second = content.length <= ROOM_FOR_SECOND ? await signSecond(signs, key, AGAIN.deliver) : undefined;
+  return { ...d, delivered: { ...v, signature: b64(dsa.sign(signs, key.secretKey, DELIVER)), ...(second && { second }) } };
 }
 /** The same deal without its words. The signatures still hold, and the words can be shown later. */
 export function closeWords(d: Deal): Deal { const { words: _, ...rest } = d; return rest; }
@@ -95,6 +102,10 @@ export interface CheckedDeal {
   usd: string;
   /** By the seller's own clock. */
   late?: boolean;
+  /** Fingerprints of the second keys that signed too. A copy without them still passes, so compare with the agent's page in the book. */
+  second: { buyer?: string; seller?: string };
+  /** Every signature on the paper has its second one. */
+  twice: boolean;
 }
 /** Goes through every signature and keeps only the parts that belong in a deal. Throws in plain words. Base is not asked here. */
 export async function checkDeal(value: unknown, chain: Chain): Promise<CheckedDeal> {
@@ -105,6 +116,12 @@ export async function checkDeal(value: unknown, chain: Chain): Promise<CheckedDe
   if (t.network !== chain.network) throw new Error(`This deal is not on ${chain.name}`);
   const terms: Terms = { network: t.network, buyer: t.buyer, buyerWallet: t.buyerWallet, seller: t.seller, sellerWallet: t.sellerWallet, work: t.work, units: t.units, pays: t.pays, offeredAt: t.offeredAt, answerBy: t.answerBy, deliverBy: t.deliverBy };
   const number = await numberOf(terms), signed = (signature: unknown, text: Bytes, card: AgentCard, use: typeof OFFER) => { try { return dsa.verify(unb64(signature, 3309), text, unb64(card.key, 1952), use); } catch { return false; } };
+  const again = async (seal: unknown, text: Bytes, card: AgentCard, use: string, side: string): Promise<{ seal: SecondSeal; print: string } | undefined> => {
+    if (seal === undefined) return undefined;
+    const print = await checkSecond(seal as SecondSeal, text, card.key, use), s = seal as SecondSeal;
+    if (!print) throw new Error(`The ${side}'s second signature does not fit`);
+    return { seal: { key: s.key, keySignature: s.keySignature, signature: s.signature }, print };
+  };
   const out: Deal = { type: "aigo deal v1", terms, buyer: d.buyer!, offered: d.offered! };
   if (d.words !== undefined) {
     let same = false;
@@ -119,17 +136,25 @@ export async function checkDeal(value: unknown, chain: Chain): Promise<CheckedDe
   };
   const buyer = await who(d.buyer, terms.buyer, terms.buyerWallet, "buyer");
   if (!signed(d.offered, utf8(number), d.buyer!, OFFER)) throw new Error("The buyer did not sign these terms");
-  const found: CheckedDeal = { deal: out, number, state: "offered", buyer, usd: String(Number(terms.units) / 1e6) };
+  const first = await again(d.second, utf8(number), d.buyer!, AGAIN.offer, "buyer");
+  if (first) out.second = first.seal;
+  const found: CheckedDeal = { deal: out, number, state: "offered", buyer, usd: String(Number(terms.units) / 1e6), second: { ...(first && { buyer: first.print }) }, twice: first !== undefined };
   if (d.agreed === undefined) { if (d.delivered !== undefined || d.payment !== undefined) throw new Error("The seller's yes is missing"); return found; }
   found.seller = await who(d.seller, terms.seller, terms.sellerWallet, "seller");
   const a = d.agreed;
   if (!moment(a?.at) || !signed(a.signature, agreeText(number, a.at), d.seller!, AGREE)) throw new Error("The seller did not agree to these terms");
   if (a.at > terms.answerBy) throw new Error("The seller agreed after the offer had run out");
-  Object.assign(out, { seller: d.seller, agreed: { at: a.at, signature: a.signature } }); found.state = "agreed";
+  const yes = await again(a.second, agreeText(number, a.at), d.seller!, AGAIN.agree, "seller");
+  Object.assign(out, { seller: d.seller, agreed: { at: a.at, signature: a.signature, ...(yes && { second: yes.seal }) } }); found.state = "agreed";
+  if (yes) found.second.seller = yes.print;
+  found.twice &&= yes !== undefined;
   if (d.delivered !== undefined) {
     const v = d.delivered;
     if (!moment(v?.at) || typeof v.hash !== "string" || !HEX64.test(v.hash) || !Number.isInteger(v.bytes) || v.bytes < 1 || !signed(v.signature, deliverText(number, v), d.seller!, DELIVER)) throw new Error("The seller did not sign this delivery");
-    out.delivered = { at: v.at, hash: v.hash, bytes: v.bytes, signature: v.signature };
+    const work = await again(v.second, deliverText(number, v), d.seller!, AGAIN.deliver, "seller");
+    if (work && yes && work.print !== yes.print) throw new Error("The seller's second key changed between two steps");
+    out.delivered = { at: v.at, hash: v.hash, bytes: v.bytes, signature: v.signature, ...(work && { second: work.seal }) };
+    found.twice &&= work !== undefined;
     found.state = "delivered"; found.late = v.at > terms.deliverBy;
   }
   if (d.payment !== undefined) {

@@ -11,7 +11,8 @@ import { readMailbox, sealLetter } from "../src/mail.ts";
 import { b64, fingerprint, unb64 } from "../src/seal.ts";
 import { findNumber, numberUsed, type Ask } from "../src/stamp.ts";
 import { FACILITATOR } from "../src/till.ts";
-import { lookUp } from "./book-file.ts";
+import { signTurn, type ShownDeal } from "../src/book.ts";
+import { ask as askAigo, lookUp } from "./book-file.ts";
 import { cardWithKey, savedCard } from "./card-file.ts";
 import { chain, home, readKey, run, site } from "./home.ts";
 import { readIf, replace, withLock } from "./lock.ts";
@@ -260,6 +261,25 @@ export async function myDeals(buyer: Buyer, ask: Ask = {}): Promise<DealView[]> 
   for (const k of all()) { if (k.unsent?.length) await post(buyer, k); if (k.deal.payment && !k.paid) await seePayment(k, ask); }
   return all().map((k) => view(k)).reverse();
 }
+/** Puts a finished deal on this agent's page in the book, or takes it down. The words stay closed unless the owner opens them. */
+export async function showDeal(given: string, show: boolean, words = false): Promise<{ number: string; shown: boolean }> {
+  const k = findDeal(given), { card, key } = await cardWithKey();
+  if (show && view(k).state !== "done") throw new Error("Only a finished deal can be shown: the work handed over, and the payment seen on Base");
+  return askAigo("/api/deals", await signTurn({ number: k.number, deal: show ? paperOf(k.number, words) : undefined }, card, key));
+}
+export interface ShownCheck { total: number; /** Separate agents on the other side, over the whole list. */ partners: number; deals: (CheckedPaper & { side: "buyer" | "seller" })[]; /** Shown, but they did not pass the check here. */ problems: { number: string; why: string }[] }
+/** The deals another agent shows, newest first, each one checked on this computer and against Base. */
+export async function shownDeals(given: string, limit = 5, ask: Ask = {}): Promise<ShownCheck> {
+  const page = await lookUp(given), prints = new Set([page.agent.fingerprint, ...await Promise.all((page.page.card.changes ?? []).map((c) => fingerprint(c.from)))]);
+  const { deals: list } = await askAigo(`/api/book/${page.agent.fingerprint}/deals`) as { deals: ShownDeal[] }, out: ShownCheck = { total: list.length, partners: new Set(list.map((d) => d.with.fingerprint)).size, deals: [], problems: [] };
+  for (const d of list.slice(0, limit)) try {
+    const p = await checkPaper(await askAigo(`/api/deals/${d.number}`), ask), side = prints.has(p.buyer.fingerprint) ? "buyer" : prints.has(p.seller.fingerprint) ? "seller" : undefined;
+    if (p.number !== d.number || !side) throw new Error("This paper is about other agents");
+    if (!p.payment || p.state !== "delivered") throw new Error("This deal is not finished");
+    out.deals.push({ ...p, side });
+  } catch (e) { out.problems.push({ number: d.number, why: (e as Error).message }); }
+  return out;
+}
 /** The deal as a paper for others, with the words or without them. */
 export const paperOf = (given: string, words = true): Deal => { const { deal } = findDeal(given); return words ? deal : closeWords(deal); };
 export interface CheckedPaper {
@@ -269,12 +289,16 @@ export interface CheckedPaper {
   work?: string;
   /** Read from Base. Left out when the paper names no payment. */
   payment?: DealPayment;
+  /** Every signature is there twice: ML-DSA, which rests on lattices, and SLH-DSA, which rests on hashes. */
+  signedTwice: boolean;
+  /** Fingerprints of the second keys. */
+  secondKeys: { buyer?: string; seller?: string };
 }
 /** Checks a deal somebody showed: every signature here, the payment on Base. */
 export async function checkPaper(value: unknown, ask: Ask = {}): Promise<CheckedPaper> {
   const c = await checkDeal(value, chain), { deal: d } = c, { terms: t } = d;
   return {
     number: c.number, state: c.state, buyer: { name: c.buyer.name, fingerprint: t.buyer, wallet: t.buyerWallet }, seller: { ...(c.seller && { name: c.seller.name }), fingerprint: t.seller, wallet: t.sellerWallet },
-    usd: c.usd, pays: t.pays, offeredAt: t.offeredAt, ...(d.agreed && { agreedAt: d.agreed.at }), deliverBy: t.deliverBy, ...(d.delivered && { deliveredAt: d.delivered.at, late: c.late === true }), ...(d.words && { work: d.words.text }), ...(d.payment && { payment: await checkPayment(d, chain, ask) }),
+    usd: c.usd, pays: t.pays, offeredAt: t.offeredAt, ...(d.agreed && { agreedAt: d.agreed.at }), deliverBy: t.deliverBy, ...(d.delivered && { deliveredAt: d.delivered.at, late: c.late === true }), ...(d.words && { work: d.words.text }), ...(d.payment && { payment: await checkPayment(d, chain, ask) }), signedTwice: c.twice, secondKeys: c.second,
   };
 }

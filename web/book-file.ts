@@ -7,7 +7,7 @@ import { chain, run, site } from "./home.ts";
 import { cardStamp } from "./stamp-file.ts";
 import type { LaunchBoard } from "../src/launches.ts";
 
-async function ask(at: string, body?: object): Promise<any> {
+export async function ask(at: string, body?: object): Promise<any> {
   const res = await fetch(new URL(at, site), { signal: AbortSignal.timeout(60_000), redirect: "error", ...(body && { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }) });
   const v = await res.json().catch(() => ({})) as { error?: string };
   if (!res.ok) throw new Error(v.error ?? `aigo answered ${res.status}`);

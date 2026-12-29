@@ -249,7 +249,7 @@ describe("guard: the record", () => {
     const stolen = privateKeyToAccount(generatePrivateKey()); // stands in for the session key: the start line is re-approved for it below
     const rebuild = async (change: (e: Entry, i: number) => Entry["data"], quantum?: QuantumSession, keep = false) => {
       const out: Entry[] = [];
-      for (const [i, e] of real.entries()) {
+      for (const [i, e] of real.filter((r) => r.type !== "seal").entries()) { // nobody but the owner's second key can make a seal
         const { hash: _h, sig: _s, pqSig, ...body } = e;
         let data = change(structuredClone(e), i);
         if (e.type === "start") {
@@ -286,6 +286,23 @@ describe("guard: the record", () => {
     assert.match(await problem(1, rows[2]!.pqSig), /missing or wrong/);
     assert.match(await problem(1, "not base64!"), /missing or wrong/);
   });
+  test("is sealed a second time, on other mathematics", async () => {
+    const s = await ready();
+    await s.guard.propose(ask()); await s.guard.off();
+    const text = readFileSync(s.file, "utf8"), rows = text.trim().split("\n").map((l) => JSON.parse(l) as Entry), seal = rows.findIndex((e) => e.type === "seal");
+    const good = await checkRecord(text), second = good.sessions[0]!.second!;
+    assert.deepEqual([good.problem, good.sealed, seal], [undefined, rows.length - 1, rows.length - 1]);
+    assert.equal((await checkRecord(text, second)).problem, undefined); // either print can be used to check
+    assert.equal(second, new Recorder(s.file).secondFingerprint());
+    assert.match((await checkRecord(text, "0".repeat(64))).problem!, /different record key/);
+    // The seal's own words are changed, and every other signature on the line is good again.
+    const { hash: _h, sig: _s, pqSig: _p, ...body } = rows[seal]!, other = privateKeyToAccount(generatePrivateKey());
+    const forged = await signLine({ ...body, data: { ...body.data, hash: "1".repeat(64) } }, other);
+    assert.ok((await checkRecord([...rows.slice(0, seal), forged].map((e) => JSON.stringify(e)).join("\n"))).problem);
+    // Seals quietly by itself too, and says nothing twice.
+    const file = path.join(mkdtempSync(path.join(dir, "seal-")), "r.jsonl"), r = new Recorder(file, 5), t = await ready();
+    void t; await r.seal(); assert.throws(() => readFileSync(file)); // nothing to seal
+  });
   test("older records still check out, and a new session can follow them", async () => {
     const s = await ready();
     await s.guard.off();
@@ -301,7 +318,7 @@ describe("guard: the record", () => {
     await guard.finish(await s.owner.signTypedData(await guard.begin(s.owner.address, 1, AUTO) as any));
     await guard.off();
     const r = await verifyRecord(file);
-    assert.deepEqual([r.problem, r.entries, r.quantum, r.sessions.length], [undefined, 3, 2, 2]);
+    assert.deepEqual([r.problem, r.entries, r.quantum, r.sessions.length], [undefined, 4, 3, 2]);
     // A line of the old session cannot be given a second signature afterwards.
     assert.match((await checkRecord(JSON.stringify({ ...first, pqSig: "AAAA" }))).problem!, /no key belongs/);
   });

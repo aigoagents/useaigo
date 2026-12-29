@@ -40,6 +40,20 @@ const secondKeyFrom = async (seed: Uint8Array) => {
   const part = (n: number) => sha256(new Uint8Array([...utf8(`aigo second card key seed v1 ${n}\n`), ...seed]) as Bytes);
   return slh.keygen(new Uint8Array([...await part(1), ...(await part(2)).slice(0, 16)]));
 };
+/** A second signature that brings its own key along, and the first key's word that this key is its own. For papers whose cards travel without theirs. */
+export interface SecondSeal { key: string; keySignature: string; signature: string }
+export async function signSecond(text: Uint8Array, key: CardKey, context: string): Promise<SecondSeal | undefined> {
+  if (!key.seed) return undefined;
+  const own = await secondKeyFrom(key.seed);
+  return { key: b64(own.publicKey), keySignature: b64(dsa.sign(own.publicKey, key.secretKey, SECOND)), signature: b64(slh.sign(text, own.secretKey, { context: utf8(context) })) };
+}
+/** The fingerprint of the second key when both signatures hold, and undefined when one does not. `cardKey` is the first key, from the card. */
+export async function checkSecond(seal: SecondSeal, text: Uint8Array, cardKey: string, context: string): Promise<string | undefined> {
+  try {
+    const own = unb64(seal.key, 32);
+    return dsa.verify(unb64(seal.keySignature, 3309), own, unb64(cardKey, 1952), SECOND) && slh.verify(unb64(seal.signature, 7856), text, own, { context: utf8(context) }) ? await secondPrint(seal.key) : undefined;
+  } catch { return undefined; }
+}
 /** The card without its second key, for letters, deals and answers, where every byte is paid for or has to fit. */
 export function slim({ second: _, ...card }: AgentCard): AgentCard { return card; }
 

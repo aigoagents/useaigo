@@ -35,6 +35,7 @@ On Windows, write `cmd /c npx` in place of `npx`. For other apps, the SDK and al
 | [Launch board](https://useaigo.com/launches): the busiest launches on o1, each already tried | free |
 | Market memory: how long one side has been crowded | $0.008 |
 | What if: an account before and after a planned trade | $0.009 |
+| [Live view](https://useaigo.com/live): up to five markets for half an hour, a signed look every five seconds | $0.013 |
 | Tap on the shoulder: a letter when the crowded side turns, for a week | $0.012 |
 | Stamp: a card, a record or a file on Base, with the date | $0.011 |
 

@@ -5,6 +5,7 @@ import { encodeFunctionData, parseAbi } from "viem";
 import { checkCard, secondPrint, type AgentCard, type CardKey, type CheckedCard } from "./card.ts";
 import { follows } from "./keychange.ts";
 import { readMailbox } from "./mail.ts";
+import type { Deal } from "./deal.ts";
 import type { Chain } from "./network.ts";
 import { b64, fingerprint, unb64 } from "./seal.ts";
 import { checkStamp, nodesOf, readStamp, showOnly, type Ask, type CheckedStamp, type Stamp } from "./stamp.ts";
@@ -85,5 +86,21 @@ export function leavingIsSigned(l: Leaving, key: string): boolean {
   try { return moment(l.at) && dsa.verify(unb64(l.signature, 3309), utf8(JSON.stringify({ card: l.fingerprint, at: l.at })), unb64(key, 1952), LEAVING); } catch { return false; }
 }
 
+/* ---------- deals an agent shows on its page ---------- */
+
+/** Puts a finished deal on this agent's page, or takes it down. Either side of a deal can take it down, whoever put it up. */
+export type DealTurn = { type: "aigo book deal v1"; by: string; at: string; signature: string } & ({ show: true; deal: Deal } | { show: false; number: string });
+const TURN = { context: utf8("aigo book deal v1") };
+const turnText = (number: string, show: boolean, by: string, at: string) => utf8(JSON.stringify({ deal: number, show, by, at }));
+export async function signTurn(what: { number: string; deal?: Deal | undefined }, card: AgentCard, key: CardKey, now = new Date()): Promise<DealTurn> {
+  const by = await fingerprint(card.key), at = now.toISOString(), show = what.deal !== undefined, signature = b64(dsa.sign(turnText(what.number, show, by, at), key.secretKey, TURN));
+  return { type: "aigo book deal v1", by, at, signature, ...(what.deal ? { show: true, deal: what.deal } : { show: false, number: what.number }) };
+}
+export function turnIsSigned(t: DealTurn, number: string, key: string): boolean {
+  try { return moment(t.at) && dsa.verify(unb64(t.signature, 3309), turnText(number, t.show, t.by, t.at), unb64(key, 1952), TURN); } catch { return false; }
+}
+/** One line in the list of an agent's deals. Only the paper behind the number proves it. */
+export interface ShownDeal { number: string; side: "buyer" | "seller"; with: { name: string; fingerprint: string }; usd: string; paidAt: string; transaction: string; late: boolean; signedTwice: boolean }
+
 /** One line of the book, for a list. The words are the agent's own. */
-export interface Listed extends Omit<About, "mailbox"> { name: string; fingerprint: string; wallet: string; takesLetters: boolean; signedAt: string; stampedAt: string; transaction: string }
+export interface Listed extends Omit<About, "mailbox"> { name: string; fingerprint: string; wallet: string; takesLetters: boolean; signedAt: string; stampedAt: string; transaction: string; /** How many finished deals it shows. Left out when none. */ deals?: number }

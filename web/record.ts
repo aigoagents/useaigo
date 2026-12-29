@@ -2,7 +2,7 @@ import { closeSync, fsyncSync, openSync, readFileSync, writeSync } from "node:fs
 import path from "node:path";
 import type { LocalAccount } from "viem";
 import { b64, fingerprint, unb64 } from "../src/seal.ts";
-import { checkRecord, FIRST, QuantumSession, recordKeyFrom, signLine, type Checked, type Entry, type RecordKey } from "./record-check.ts";
+import { checkRecord, FIRST, QuantumSession, recordKeyFrom, secondRecordPrint, signLine, type Checked, type Entry, type RecordKey } from "./record-check.ts";
 
 function lines(file: string): string[] {
   try { return readFileSync(file, "utf8").split("\n").filter(Boolean); }
@@ -44,8 +44,12 @@ export class Recorder {
   #turn: Promise<unknown> = Promise.resolve();
   #recordKey: RecordKey;
   #quantum: QuantumSession | undefined;
-  constructor(file: string) {
-    this.#file = file;
+  #key: LocalAccount | undefined;
+  #open = false;
+  #timer: NodeJS.Timeout | undefined;
+  #quietMs: number;
+  constructor(file: string, quietMs = 20_000) {
+    this.#file = file; this.#quietMs = quietMs;
     this.#recordKey = openRecordKey(keyFileFor(file));
     const last = lines(file).at(-1);
     if (!last) return;
@@ -55,26 +59,47 @@ export class Recorder {
       this.#n = e.n; this.#prev = e.hash;
     } catch { throw new Error(`The record ${file} is damaged. Move it somewhere else, then start Guard again`); }
   }
+  async #write(key: LocalAccount, type: string, data: Record<string, unknown>): Promise<Entry> {
+    if (type === "start") {
+      const session = new QuantumSession(this.#recordKey, String(data.owner), key.address);
+      this.#quantum = session; this.#key = key; data = { ...data, quantum: session.start };
+    }
+    const body = { n: this.#n + 1, at: new Date().toISOString(), type, data: JSON.parse(JSON.stringify(data)) as Record<string, unknown>, prev: this.#prev, by: key.address };
+    const entry = await signLine(body, key, this.#quantum?.by === key.address ? this.#quantum : undefined);
+    const fd = openSync(this.#file, "a", 0o600);
+    try { writeSync(fd, `${JSON.stringify(entry)}\n`); fsyncSync(fd); } finally { closeSync(fd); }
+    this.#n = body.n; this.#prev = entry.hash;
+    this.#open = type !== "seal" && this.#quantum?.by === key.address;
+    return entry;
+  }
   /** Written to disk before this returns. If it throws, the thing it describes must not happen. */
   add(key: LocalAccount, type: string, data: Record<string, unknown>): Promise<Entry> {
-    const run = async () => {
-      if (type === "start") {
-        const session = new QuantumSession(this.#recordKey, String(data.owner), key.address);
-        this.#quantum = session; data = { ...data, quantum: session.start };
-      }
-      const body = { n: this.#n + 1, at: new Date().toISOString(), type, data: JSON.parse(JSON.stringify(data)) as Record<string, unknown>, prev: this.#prev, by: key.address };
-      const entry = await signLine(body, key, this.#quantum?.by === key.address ? this.#quantum : undefined);
-      const fd = openSync(this.#file, "a", 0o600);
-      try { writeSync(fd, `${JSON.stringify(entry)}\n`); fsyncSync(fd); } finally { closeSync(fd); }
-      this.#n = body.n; this.#prev = entry.hash;
-      return entry;
-    };
-    const next = this.#turn.then(run);
+    clearTimeout(this.#timer);
+    const next = this.#turn.then(() => this.#write(key, type, data));
+    this.#turn = next.catch(() => {});
+    if (type === "stop") {
+      // The session's keys go now, so this is the last chance to sign with them.
+      // The caller waits for the seal too: whoever opens this file next has to find it finished.
+      const sealed = this.seal().catch(() => {}).then(() => { this.#quantum = undefined; this.#key = undefined; });
+      this.#turn = sealed;
+      return next.then(async (entry) => { await sealed; return entry; });
+    } else if (type !== "seal") { this.#timer = setTimeout(() => void this.seal().catch(() => {}), this.#quietMs); this.#timer.unref(); }
+    return next;
+  }
+  /** Signs everything so far a second time, with SLH-DSA. It happens when Guard has been quiet for a moment, so that no order waits for it. */
+  seal(): Promise<void> {
+    clearTimeout(this.#timer);
+    const next = this.#turn.then(async () => {
+      if (!this.#open || !this.#quantum || !this.#key) return;
+      await this.#write(this.#key, "seal", this.#quantum.seal(this.#n, this.#prev));
+    });
     this.#turn = next.catch(() => {});
     return next;
   }
   /** The fingerprint to hand to anyone who should be able to check this record. */
   fingerprint(): Promise<string> { return fingerprintOf(this.#recordKey); }
+  /** The one of its second key. Either of them can be used to check. */
+  secondFingerprint(): string { return secondRecordPrint(b64(this.#recordKey.second.publicKey)); }
 }
 
 export const verifyRecord = (file: string, expected?: string): Promise<Checked> => checkRecord(lines(file).join("\n"), expected);

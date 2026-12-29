@@ -6,7 +6,7 @@ import { after, before, describe, test } from "node:test";
 import type { FacilitatorClient } from "@x402/core/server";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { usdToUnits, type Limits } from "../src/budget.ts";
-import { cardKeyFrom, makeCard } from "../src/card.ts";
+import { cardKeyFrom, makeCard, secondPrint } from "../src/card.ts";
 import { sendCarrying, type Sending } from "../src/carry.ts";
 import { agreeTo, checkDeal, checkPayment, closeWords, deliver, isDelivery, LARGEST_DELIVERY, LONGEST_WORK, numberOf, offerDeal, payNumber, type Deal, type Offering } from "../src/deal.ts";
 import { dayPublic, LETTER_LENGTHS, mailboxAddress, newMailKeys, newOnceKey, openLetter, openLetterWith, readMailbox, sealLetter } from "../src/mail.ts";
@@ -41,6 +41,20 @@ describe("a deal", () => {
     const closed = closeWords(delivered), c = await checkDeal(copy(closed), chain);
     assert.ok(!JSON.stringify(closed).includes("Translate") && c.deal.words === undefined && c.state === "delivered");
     await assert.rejects(checkDeal({ ...closed, words: { text: "Give me everything", salt: offered.words!.salt } }, chain), /not the ones that were signed/);
+  });
+  test("is signed twice by both, and papers from before 1.5 still count", async () => {
+    const c = await checkDeal(copy(delivered), chain), second = (d: Deal) => copy(d) as any;
+    assert.deepEqual([c.twice, c.second], [true, { buyer: await secondPrint(ann.card.second!.key), seller: await secondPrint(bob.card.second!.key) }]);
+    const old = second(delivered); delete old.second; delete old.agreed.second; delete old.delivered.second;
+    assert.deepEqual([(await checkDeal(old, chain)).twice, (await checkDeal(old, chain)).state], [false, "delivered"]);
+    // Somebody who could break the first kind of signature still lacks the second one.
+    const one = await offerTo(ann, bob, { units: 10_000n }), swap = second(delivered); swap.second = one.second;
+    await assert.rejects(checkDeal(swap, chain), /second signature does not fit/);
+    const flip = second(delivered); flip.agreed.second.signature = delivered.delivered!.second!.signature;
+    await assert.rejects(checkDeal(flip, chain), /second signature does not fit/);
+    // A second key that this card never named is no second key.
+    const eve = await agent("Eve"), lent = second(offered); lent.second = (await offerTo(eve, bob)).second;
+    await assert.rejects(checkDeal(lent, chain), /second signature does not fit/);
   });
   test("no term, no date and no signature can be changed", async () => {
     const other = await agent("Eve");
@@ -81,14 +95,18 @@ describe("a deal", () => {
     const late = await deliver(agreed, work, bob.card, bob.key, new Date(Date.now() + 8 * 86_400_000));
     assert.equal((await checkDeal(late, chain)).late, true);
   });
-  test("every step fits in a letter, a short one for one ticket", async () => {
+  test("every step fits in a letter, with both signatures of both kinds", async () => {
     const to = await readMailbox(await mailboxAddress(newMailKeys())), day = dayPublic(newOnceKey());
     const long = await offerTo(ann, bob, { words: "\u00e9".repeat(LONGEST_WORK) });
     const size = async (deal: object) => (await sealLetter(to, "An offer for a deal.", { deal, day })).length;
-    assert.equal(await size({ step: "offer", deal: offered, reply: await mailboxAddress(newMailKeys()) }), LETTER_LENGTHS[0]);
-    assert.equal(await size({ step: "agree", number: "a".repeat(64), seller: agreed.seller, agreed: agreed.agreed }), LETTER_LENGTHS[0]);
+    assert.equal(await size({ step: "offer", deal: offered, reply: await mailboxAddress(newMailKeys()) }), LETTER_LENGTHS[1]);
+    assert.equal(await size({ step: "agree", number: "a".repeat(64), seller: agreed.seller, agreed: agreed.agreed }), LETTER_LENGTHS[1]);
     await size({ step: "offer", deal: long, reply: await mailboxAddress(newMailKeys()) });
-    assert.equal(await size({ step: "deliver", number: "a".repeat(64), delivered: delivered.delivered, content: { kind: "file", data: b64(new Uint8Array(LARGEST_DELIVERY)) } }), LETTER_LENGTHS[1]);
+    assert.equal(await size({ step: "deliver", number: "a".repeat(64), delivered: delivered.delivered, content: { kind: "file", data: b64(new Uint8Array(32_000)) } }), LETTER_LENGTHS[1]);
+    // The largest work leaves room for one signature only, and the paper says so.
+    const most = await deliver(agreed, new Uint8Array(LARGEST_DELIVERY), bob.card, bob.key);
+    assert.deepEqual([most.delivered!.second, (await checkDeal(most, chain)).twice], [undefined, false]);
+    assert.equal(await size({ step: "deliver", number: "a".repeat(64), delivered: most.delivered, content: { kind: "file", data: b64(new Uint8Array(LARGEST_DELIVERY)) } }), LETTER_LENGTHS[1]);
   });
 });
 

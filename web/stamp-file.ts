@@ -138,6 +138,7 @@ export class RecordStamper {
 }
 /** When this computer's record was last stamped, by this computer's clock. */
 export const recordStampedAt = (): number | undefined => all().filter((k) => k.stamp.transaction && k.stamp.open.some((o) => o.kind === "record")).at(-1)?.made;
-export const recordLines = (): number => (read(recordFile) ?? "").split("\n").filter((l) => l.trim()).length;
+/** Seals say nothing new, so they are no reason to pay for another stamp. */
+export const recordLines = (): number => (read(recordFile) ?? "").split("\n").filter((l) => l.trim() && !l.includes('"type":"seal"')).length;
 /** The newest stamp of this computer's own record. */
 export const recordStamp = (): Stamp | undefined => myStamps().find((s) => s.open.some((o) => o.kind === "record"));

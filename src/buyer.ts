@@ -196,5 +196,11 @@ export function createBuyer(baseUrl: string, privateKey: `0x${string}` | undefin
     if (!o.identity) throw new Error("This server watches nothing");
     return askSealed(o.identity, { ...WATCH, door: WATCH.path }, query);
   }
-  return Object.assign(buy, { sendLetter, openMailbox, locks, stamp, watch, buyTickets, ticketsLeft: () => purse.left() });
+  /** Says whether aigo signed a text, with the key it uses now or one that led to it. */
+  async function signer(): Promise<(body: string, signature: string) => boolean> {
+    if (!o.identity) return () => true; // a server without a key signs nothing, and then there is nothing to compare
+    const { all } = await keysOf(o.identity);
+    return (body, signature) => typeof body === "string" && typeof signature === "string" && all.some((k) => answerIsSigned(body, signature, k));
+  }
+  return Object.assign(buy, { signer, sendLetter, openMailbox, locks, stamp, watch, buyTickets, ticketsLeft: () => purse.left() });
 }

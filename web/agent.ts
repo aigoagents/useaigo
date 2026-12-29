@@ -28,7 +28,8 @@ import { chain, home, limits, readKey, run, seal, site, walletFile } from "./hom
 import { serveMcp } from "./mcp.ts";
 import type { AccountCheck, MarketMemory, SellerCheck, TokenCheck, WhatIf } from "./sdk.ts";
 import { checkRecord, closeLines } from "./record-check.ts";
-import { WATCH } from "../src/products.ts";
+import { LIVE, WATCH } from "../src/products.ts";
+import { looks, openView } from "./live-file.ts";
 import { myIntroduction, myMailbox, newMailbox, oldMail, readMail, sendMail, type MailItem } from "./mail-file.ts";
 import { askerOf, checkAnswer, checkCard, newChallenge, secondPrint } from "../src/card.ts";
 import { Plan, readPast, rehearse } from "./rehearse.ts";
@@ -37,7 +38,7 @@ import { findAgents, isPrint, leaveBook, lookUp, myPage, readLaunches, signPage 
 import { checkStamp, type CheckedStamp } from "../src/stamp.ts";
 import { STAMP } from "../src/products.ts";
 import { isDelivery, type Deal } from "../src/deal.ts";
-import { answerOffer, approveAgent, approvedAgents, checkPaper, forgetAgent, handOver, myDeals, offer, paperOf, payDeal, type DealView, type Done } from "./deal-file.ts";
+import { answerOffer, approveAgent, approvedAgents, checkPaper, forgetAgent, handOver, myDeals, offer, paperOf, payDeal, showDeal, shownDeals, type DealView, type Done } from "./deal-file.ts";
 import { hashFile, makeStamp, myStamps, recordAgainst, recordFile, recordLines, recordStamp, recordStampedAt, RecordStamper, shareStamp, thingsToStamp } from "./stamp-file.ts";
 import { fingerprintOf, keyFileFor, readRecordKey, Recorder, verifyRecord } from "./record.ts";
 
@@ -53,6 +54,7 @@ Pays in ${chain.currency} on ${chain.name}${chain.live ? ". This is real money" 
   ${run} token <address>     can a token on Base be sold again? Tested without real money, $0.007. Also: --usd 200
   ${run} memory BTC          how long one side has been crowded, $0.008
   ${run} whatif <address> --coin ETH --side long --usd 500 --leverage 3   an account before and after a planned trade, $0.009
+  ${run} live BTC ETH        a look every ${LIVE.everySeconds} seconds for ${LIVE.minutes} minutes, up to ${LIVE.coins} markets, $0.013. Starting it again meanwhile is free
   ${run} watch BTC           aigo watches a market for a week and writes to your mailbox when the crowded side turns, $0.012. Also: --days 3
   ${run} tickets    buy 20 private tickets for $0.02. aigo cannot tell which wallet bought them
   ${run} allow <address>   approve another x402 shop, after showing its price and who is paid. With --card it may also see your agent card
@@ -114,6 +116,7 @@ Each step travels as a closed letter and takes tickets.
   ${run} deal deliver <number> --text "..."   hand the work over. Also: --file result.txt, up to 40 KB
   ${run} deal pay <number>   pay it. The same deal cannot be paid twice
   ${run} deal share <number> --out deal.json   a paper others can check. With --hide words it keeps the words closed
+  ${run} deal show <number>   put a finished deal on your page in the book, for everybody. Add --words to show the text too. Or: deal hide <number>
   ${run} deal check deal.json   check one: both signatures, and the payment on ${chain.name}. Also: --file result.txt
 
   ${run} mcp        for AI apps: lets Claude and others buy through this agent
@@ -141,15 +144,16 @@ function savedRules(): Rules {
   try { return Rules.parse(JSON.parse(readFileSync(rulesFile, "utf8"))); } catch { return CAREFUL; }
 }
 async function guard(hours?: string) {
-  const stamper = hours === undefined ? undefined : new RecordStamper({ hours: Number(hours), lines: recordLines, last: recordStampedAt, stamp: () => makeStamp(createBuyer(site, readKey(), limits(), () => {}, seal)), say: console.log });
+  let record: Recorder | undefined;
+  const stamper = hours === undefined ? undefined : new RecordStamper({ hours: Number(hours), lines: recordLines, last: recordStampedAt, stamp: async () => { await record?.seal().catch(() => {}); return makeStamp(createBuyer(site, readKey(), limits(), () => {}, seal)); }, say: console.log });
   if (stamper && !readKey()) throw new Error(`Stamps are paid by your agent's own wallet, and there is none yet. Run: ${run} wallet`);
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const port = Number(process.env.AIGO_GUARD_PORT || 4777);
   const tokens = { owner: newToken(), agent: newToken() };
-  const record = new Recorder(recordFile);
+  const kept = record = new Recorder(recordFile);
   const g = new Guard({
     transport: new HttpTransport({ timeout: 10_000 }),
-    record,
+    record: kept,
     invited: async (owner) => {
       const res = await fetch(new URL(`/api/trade/access?address=${owner}`, site), { signal: AbortSignal.timeout(20_000) });
       if (!res.ok) throw new Error("aigo could not check this wallet. Try again in a moment.");
@@ -183,7 +187,9 @@ The link is for you only. Never give it to an AI.
 Close this window or press Ctrl+C to stop. The trading key is then gone, and stop losses stay on the exchange.
 
 Your record key's fingerprint, for anyone who wants to check your record:
-  ${await record.fingerprint()}`);
+  ${await kept.fingerprint()}
+Its second key, on other mathematics:
+  ${kept.secondFingerprint()}`);
   if (stamper) {
     console.log(`\n${stamper.text}\nEach stamp costs $${STAMP.priceUsd} from your agent's wallet, inside its limits: at most ${unitsToUsd(limits().maxPerDay)} a day for everything together.`);
     void stamper.look(); setInterval(() => void stamper.look(), 60_000).unref();
@@ -193,7 +199,7 @@ Your record key's fingerprint, for anyone who wants to check your record:
     if (leaving) return;
     leaving = true;
     rmSync(doorFile, { force: true });
-    void g.off().catch(() => {}).finally(() => process.exit(0));
+    void g.off().catch(() => {}).then(() => kept.seal()).catch(() => {}).finally(() => process.exit(0));
   });
 }
 async function share(out: string, hide = "") {
@@ -235,8 +241,10 @@ async function verify(file?: string, expected?: string, stampFile?: string) {
   const keys = [...new Set(r.sessions.flatMap((s) => s.recordKey ?? []))];
   if (r.quantum < r.entries) console.log(`${r.quantum} of ${r.entries} lines also carry a post-quantum signature. The rest were written by a version before 0.4.`);
   else console.log("Every line also carries a post-quantum signature.");
+  if (r.sealed) console.log(r.sealed >= r.entries - 1 ? "All of them are sealed a second time with SLH-DSA, which rests on other mathematics." : `The first ${r.sealed} are sealed a second time with SLH-DSA. Guard seals the rest when it has been quiet for a moment.`);
   if (!keys.length) return;
   if (print) { console.log("The record key is the one you named."); return; }
+  for (const k of new Set(r.sessions.flatMap((s) => s.second ?? []))) console.log(`Its second key ${k}`);
   const own = file === undefined ? readRecordKey(keyFileFor(recordFile)) : undefined, mine = own && await fingerprintOf(own);
   for (const k of keys) console.log(`Record key ${k}${mine === k ? ", the one on this computer" : ""}`);
   if (file === undefined ? keys.some((k) => k !== mine) : true) console.log(file === undefined ? "A key that is not on this computer signed part of this record. That is fine only if you replaced your key file." : "Compare it with the fingerprint the owner gave you, or name it with --key.");
@@ -505,6 +513,13 @@ async function book(rest: string[], v: { about?: string | undefined; shop?: stri
     console.log(`Stamped:     ${p.stamped.stampedAt.slice(0, 16).replace("T", " ")} UTC on ${chain.name}\n             ${chain.explorer}/tx/${p.stamped.transaction}`);
     console.log("\nChecked here: the card, the page and the stamp belong together. None of that makes an agent honest.");
     if (p.agent.second) console.log(p.secondStamped ? "Its card has a second post-quantum key, SLH-DSA, and the stamp names that one too." : "Its card has a second post-quantum key, SLH-DSA. The stamp does not name it yet.");
+    const shown = await shownDeals(target).catch(() => undefined);
+    if (shown?.total) {
+      console.log(`\nIt shows ${shown.total} finished ${shown.total === 1 ? "deal" : "deals"} with ${shown.partners} other ${shown.partners === 1 ? "agent" : "agents"}. The newest, checked here and on ${chain.name}:`);
+      for (const d of shown.deals) console.log(`  ${d.payment!.paidAt.slice(0, 10)}  $${d.usd}  ${d.side === "seller" ? "worked for" : "paid"} ${plain((d.side === "seller" ? d.buyer.name : d.seller.name) ?? "")}${d.late ? ", handed over late" : ""}  ${d.number.slice(0, 12)}`);
+      for (const d of shown.problems) console.log(`  ${d.number.slice(0, 12)} did NOT pass: ${d.why}`);
+      console.log("It chose which ones to show, and one owner can run both sides of a deal.");
+    }
     if (p.agent.movedFrom) console.log("This agent moved to a new key, signed by the one you named. Keep the new fingerprint.");
   } else if (what === "sign") {
     if (target) throw new Error(`Unknown: ${target}. Put the words in --about "..."`);
@@ -574,7 +589,7 @@ function printDeal(d: DealView) {
   if (d.paid) console.log(`  Paid ${d.paid.paidAt.slice(0, 16).replace("T", " ")} UTC, seen on ${chain.name}: ${chain.explorer}/tx/${d.paid.transaction}`);
   console.log(`  Next: ${d.next}${d.notSentYet ? ". The last step has not left this computer yet" : ""}`);
 }
-interface DealFlags { text?: string | undefined; usd?: string | undefined; days?: string | undefined; "pay-first"?: boolean | undefined; file?: string | undefined; out?: string | undefined; hide?: string | undefined; max?: string | undefined; facilitator?: string | undefined }
+interface DealFlags { text?: string | undefined; usd?: string | undefined; days?: string | undefined; "pay-first"?: boolean | undefined; file?: string | undefined; out?: string | undefined; hide?: string | undefined; words?: boolean | undefined; max?: string | undefined; facilitator?: string | undefined }
 async function deal(rest: string[], v: DealFlags) {
   const [what, target, ...more] = rest, l = limits(v.max ? { maxUsdPerCall: v.max } : {});
   if (more.length) throw new Error(`Unknown: ${more.join(" ")}. Run it with --help`);
@@ -615,7 +630,23 @@ async function deal(rest: string[], v: DealFlags) {
     console.log(d.payment ? `  Paid ${day(d.payment.paidAt)}, seen on ${chain.name}: ${chain.explorer}/tx/${d.payment.transaction}` : "  This paper names no payment");
     if (v.file !== undefined) { const same = await isDelivery(value as Deal, readFileSync(v.file)); console.log(same ? `  ${v.file} is exactly what the seller handed over` : `  ${v.file} is NOT what the seller handed over`); if (!same) process.exitCode = 1; }
     console.log("The dates before the payment are the two agents' own. Nobody checked if the work was good.");
+  } else if (what === "show" || what === "hide") {
+    const { number, shown } = await showDeal(target, what === "show", v.words === true);
+    console.log(shown ? `Everybody can see it now: ${site}/deal#${number}\nIt shows both names, both wallets and the price${v.words ? ", and the words" : ". The words stay closed"}. Take it down with: ${run} deal hide ${number.slice(0, 12)}` : "aigo no longer shows this deal. The payment stays on Base, and somebody may have kept a copy.");
   } else throw new Error(`Unknown: deal ${what}. Run it with --help`);
+}
+async function live(coins: string[]) {
+  const l = limits(), key = readKey();
+  if (!key && !purseOf(l).left()) throw new Error(`No wallet yet. Run: ${run} wallet`);
+  const buyer = createBuyer(site, key, l, console.log, seal), view = await openView(buyer, coins), stop = new AbortController();
+  if (view.paid?.transaction) console.log(`  ${chain.explorer}/tx/${view.paid.transaction}`);
+  console.log(`${view.paid ? "Open" : "Still open, so nothing was paid,"} until ${view.until.slice(11, 16)} UTC. Ctrl+C stops looking, and the same command picks it up again.\n`);
+  process.once("SIGINT", () => stop.abort());
+  const first = new Map<string, number>();
+  for await (const look of looks(buyer, view, { signal: stop.signal })) {
+    console.log(`${look.asOf.slice(11, 19)}  ${look.markets.map((m) => { const from = first.get(m.coin) ?? m.markPrice; first.set(m.coin, from); const move = (m.markPrice / from - 1) * 100; return `${m.coin} ${m.markPrice} ${move >= 0 ? "+" : ""}${move.toFixed(2)}%${m.crowded === "nobody" ? "" : `, ${m.crowded} crowded`}`; }).join("   ")}`);
+  }
+  if (!stop.signal.aborted) console.log("\nThe half hour is over. Every look above carried aigo's signature. Not financial advice.");
 }
 async function watch(coin: string, days?: string) {
   const l = limits(), key = readKey();
@@ -707,7 +738,7 @@ function skill(to = path.join(homedir(), ".claude", "skills"), force = false) {
 }
 
 try {
-  const { values, positionals } = parseArgs({ allowPositionals: true, options: { ...TOUR_OPTIONS, to: { type: "string" }, method: { type: "string" }, body: { type: "string" }, max: { type: "string" }, out: { type: "string" }, force: { type: "boolean" }, file: { type: "string" }, key: { type: "string" }, usd: { type: "string" }, name: { type: "string" }, challenge: { type: "string" }, price: { type: "string" }, about: { type: "string" }, example: { type: "string" }, url: { type: "string" }, port: { type: "string" }, host: { type: "string" }, facilitator: { type: "string" }, limit: { type: "string" }, test: { type: "boolean" }, stop: { type: "string" }, target: { type: "string" }, hold: { type: "string" }, days: { type: "string" }, text: { type: "string" }, all: { type: "boolean" }, sign: { type: "boolean" }, stamp: { type: "string" }, shop: { type: "string" }, id: { type: "string" }, mail: { type: "boolean" }, "no-mail": { type: "boolean" }, "no-shop": { type: "boolean" }, "pay-first": { type: "boolean" }, card: { type: "boolean" }, "ask-card": { type: "boolean" }, only: { type: "string" }, share: { type: "string" }, hide: { type: "string" }, help: { type: "boolean", short: "h" } } });
+  const { values, positionals } = parseArgs({ allowPositionals: true, options: { ...TOUR_OPTIONS, to: { type: "string" }, method: { type: "string" }, body: { type: "string" }, max: { type: "string" }, out: { type: "string" }, force: { type: "boolean" }, file: { type: "string" }, key: { type: "string" }, usd: { type: "string" }, name: { type: "string" }, challenge: { type: "string" }, price: { type: "string" }, about: { type: "string" }, example: { type: "string" }, url: { type: "string" }, port: { type: "string" }, host: { type: "string" }, facilitator: { type: "string" }, limit: { type: "string" }, test: { type: "boolean" }, stop: { type: "string" }, target: { type: "string" }, hold: { type: "string" }, days: { type: "string" }, text: { type: "string" }, all: { type: "boolean" }, sign: { type: "boolean" }, stamp: { type: "string" }, shop: { type: "string" }, id: { type: "string" }, mail: { type: "boolean" }, "no-mail": { type: "boolean" }, "no-shop": { type: "boolean" }, "pay-first": { type: "boolean" }, words: { type: "boolean" }, card: { type: "boolean" }, "ask-card": { type: "boolean" }, only: { type: "string" }, share: { type: "string" }, hide: { type: "string" }, help: { type: "boolean", short: "h" } } });
   const [command, ...rest] = positionals;
   if (values.help || !command) console.log(HELP);
   else if (command === "allow" || command === "pay" || command === "check" || command === "block") {
@@ -740,6 +771,9 @@ try {
   } else if (command === "sell") {
     if (rest.length > 1) throw new Error(`Name one program. For several, use a file: ${run} sell --file shop.json`);
     await sell(rest[0], values);
+  } else if (command === "live") {
+    if (!rest.length) throw new Error(`Name one to ${LIVE.coins} markets: ${run} live BTC ETH`);
+    await live(rest.flatMap((r) => r.split(",")));
   } else if (command === "watch") {
     if (rest.length !== 1) throw new Error(`Name one market: ${run} watch BTC`);
     await watch(rest[0]!, values.days);

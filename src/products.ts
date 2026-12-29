@@ -9,7 +9,12 @@ import { checkToken, NotAToken, type TokenTest } from "./token.ts";
 import { NoRoom, whatIf, type PlannedTrade } from "./whatif.ts";
 
 /** Everything the answers are made from: the exchange, and USDC payments on Base. */
-export interface Source extends MarketSource { seller(address: string): Promise<SellerRecord>; token(address: string, usd: number): Promise<TokenTest> }
+export interface Source extends MarketSource { seller(address: string): Promise<SellerRecord>; token(address: string, usd: number): Promise<TokenTest>; /** Opens a live view. Without it none is sold. */ live?(coins: string[]): { pass: string; until: string } }
+
+/** One payment, then a look every few seconds until the time is up. */
+export const LIVE = { minutes: 30, coins: 5, everySeconds: 5, stream: "/v1/live/stream" } as const;
+/** One market in a look. */
+export interface LiveRow { coin: string; market: Market["market"]; markPrice: number; change24hPct: number; fundingAnnualPct: number; crowded: "longs" | "shorts" | "nobody"; openInterestUsd: number; volume24hUsd: number }
 
 export class RequestError extends Error {
   status: number;
@@ -17,7 +22,7 @@ export class RequestError extends Error {
 }
 
 export interface Product {
-  id: "data" | "analysis" | "tool" | "depth" | "account" | "seller" | "token" | "memory" | "whatif";
+  id: "data" | "analysis" | "tool" | "depth" | "account" | "seller" | "token" | "memory" | "whatif" | "live";
   name: string;
   path: string;
   priceUsd: string;
@@ -79,6 +84,7 @@ const AccountQuery = z.strictObject({
 });
 
 const MemoryQuery = z.strictObject({ coin: Coin });
+const LiveQuery = z.strictObject({ coins: z.string().min(1).max(120).describe(`One to ${LIVE.coins} market names with commas between them, for example BTC,ETH,NVDA`) });
 const WhatIfQuery = z.strictObject({
   address: AccountQuery.shape.address,
   coin: Coin,
@@ -328,6 +334,27 @@ export const products: Product[] = [
         const result = whatIf(account, m, { side: q.side, usd: q.usd, leverage: q.leverage, margin: m.ownMarginOnly ? "own" : q.margin }, most);
         return async () => result;
       } catch (e) { throw e instanceof NoRoom ? new RequestError(422, e.message) : e; } // before any payment, so it costs nothing
+    },
+  },
+  {
+    id: "live",
+    name: "Live view",
+    path: "/v1/live",
+    priceUsd: "0.013",
+    description: `aigo: a stream instead of a snapshot. One payment opens up to ${LIVE.coins} Hyperliquid perp markets, crypto or stocks, for ${LIVE.minutes} minutes: a look every ${LIVE.everySeconds} seconds with price, 24 hour change, funding, the crowded side, open interest and volume, each look signed by aigo. The answer holds a pass for the stream, sent as server-sent events. A broken connection can be opened again with the same pass at no cost.`,
+    tags: ["perps", "hyperliquid", "stream", "realtime", "market-data"],
+    sample: { input: { coins: "BTC,NVDA" }, output: answer({ id: "live" }, { markets: ["BTC", "xyz:NVDA"], pass: "the pass", until: "2026-12-23T12:30:00.000Z", stream: LIVE.stream, everySeconds: LIVE.everySeconds, how: "GET the stream with the header Authorization: Bearer <pass>" }) },
+    query: LiveQuery,
+    params: { coins: `one to ${LIVE.coins} market names with commas between them` },
+    example: "/v1/live?coins=BTC,ETH",
+    async prepare(query, source) {
+      const names = [...new Set(parse(LiveQuery, query).coins.split(",").map((c) => c.trim()).filter(Boolean))];
+      if (!names.length || names.length > LIVE.coins) throw new RequestError(400, `coins: name one to ${LIVE.coins} markets`);
+      if (!source.live) throw new RequestError(503, "The live view is not set up on this server");
+      const markets: string[] = [];
+      for (const n of names) markets.push((await findMarket(source, n)).coin);
+      // The half hour begins with the answer, not with the question.
+      return async () => ({ markets, ...source.live!([...new Set(markets)]), stream: LIVE.stream, everySeconds: LIVE.everySeconds, how: "GET the stream with the header Authorization: Bearer <pass>" });
     },
   },
 ];
